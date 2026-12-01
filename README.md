@@ -19,7 +19,7 @@ built for both.
 
 | Package | aarch64 | armv7h | What |
 |---|---|---|---|
-| `mesa` | yes | - | Mesa from [OrchardLinux/mesa](https://github.com/OrchardLinux/mesa): OpenGL through Zink or in software, the Vulkan driver for the Apple PowerVR GPUs, and `gpu-probe`. Pinned to a commit of the fork's `main` until the fork tags its first release; then it follows releases. Replaces Arch's `mesa`. |
+| `mesa` | yes | yes | Mesa from [OrchardLinux/mesa](https://github.com/OrchardLinux/mesa), with Zink, LLVMpipe and PowerVR Vulkan on aarch64, SGX GLES2 on armv7h, and the desktop GPU probe on both. Replaces Arch's `mesa`. |
 | `wlroots0.20` | yes | yes | Arch's wlroots 0.20 with fast rotated software compositing and a GLES2 renderer that reads shared-memory buffers in place. Replaces Arch's `wlroots0.20`. |
 | `labwc` | yes | yes | Labwc with the tablet patches: touch input fixes, bottom-edge swipe, session transitions, the overview. Replaces Arch's `labwc`. |
 | `libva-v4l2-request` | yes | - | VA-API on orchard's hardware video decoders. |

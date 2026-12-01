@@ -6,7 +6,8 @@
  * Does what Labwc's GLES2 renderer does for one frame, without modesetting:
  * opens EGL on the render node, allocates one output buffer of the display's
  * size there, draws into it and reads it back. Exits 0 only if all of that
- * worked and the renderer is not a software one. It then also offers the
+ * worked and the renderer is not a software one (and is Zink where the
+ * caller set MESA_LOADER_DRIVER_OVERRIDE=zink). It then also offers the
  * buffer to the display controller as a framebuffer and says so in a
  * "GPU-PROBE NOTE" when the controller does not take it: that does not fail
  * the probe, because wlroots copies to the display where direct import is
@@ -22,6 +23,7 @@
 #include <fcntl.h>
 #include <gbm.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <xf86drm.h>
@@ -84,23 +86,42 @@ int main(int argc, char **argv)
     int render = open(argv[1], O_RDWR | O_CLOEXEC);
     int kms = open(argv[2], O_RDWR | O_CLOEXEC);
     CHECK(render >= 0 && kms >= 0);
-    /* The first to open a card becomes its DRM master. Nothing here needs
-     * that, and Labwc must get it even if this process were to get stuck. */
-    drmDropMaster(kms);
-
     /* The size Labwc's output buffers will have: the panel's mode. */
     uint32_t width = 0, height = 0;
     drmModeRes *resources = drmModeGetResources(kms);
-    for (int i = 0; resources && i < resources->count_connectors && !width; i++) {
-        drmModeConnector *connector = drmModeGetConnectorCurrent(kms, resources->connectors[i]);
-        if (connector && connector->connection == DRM_MODE_CONNECTED && connector->count_modes > 0) {
-            width = connector->modes[0].hdisplay;
-            height = connector->modes[0].vdisplay;
+    /* The cached state first; a connector nobody has probed yet in this boot
+     * (the probe runs before Labwc) has no modes there, so then probe it as
+     * wlroots does (as DRM master: the kernel probes only for the master),
+     * and last take a CRTC's current mode. */
+    for (int probe = 0; probe < 2 && !width; probe++) {
+        for (int i = 0; resources && i < resources->count_connectors && !width; i++) {
+            drmModeConnector *connector = probe ? drmModeGetConnector(kms, resources->connectors[i]) :
+                drmModeGetConnectorCurrent(kms, resources->connectors[i]);
+            if (connector && connector->connection == DRM_MODE_CONNECTED && connector->count_modes > 0) {
+                width = connector->modes[0].hdisplay;
+                height = connector->modes[0].vdisplay;
+            }
+            drmModeFreeConnector(connector);
         }
-        drmModeFreeConnector(connector);
+    }
+    for (int i = 0; resources && i < resources->count_crtcs && !width; i++) {
+        drmModeCrtc *crtc = drmModeGetCrtc(kms, resources->crtcs[i]);
+        if (crtc && crtc->mode_valid) {
+            width = crtc->mode.hdisplay;
+            height = crtc->mode.vdisplay;
+        }
+        drmModeFreeCrtc(crtc);
     }
     drmModeFreeResources(resources);
-    if (!width || !height) { width = 2048; height = 1536; }
+    /* The first to open a card becomes its DRM master. The size above needs
+     * that (the kernel probes a connector for its modes only for the
+     * master); nothing below does, and Labwc must get it even if this
+     * process were to get stuck. */
+    drmDropMaster(kms);
+    if (!width || !height) {
+        width = 2048; height = 1536;
+        printf("GPU-PROBE NOTE: the display reports no mode; testing %ux%u\n", width, height);
+    }
 
     struct gbm_device *gbm = gbm_create_device(render);
     CHECK(gbm);
@@ -111,7 +132,16 @@ int main(int argc, char **argv)
     CHECK(ctx != EGL_NO_CONTEXT);
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     CHECK(renderer);
-    if (!strstr(renderer, "zink") || strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe")) {
+    /* Never a software renderer (nor Zink on one). Zink is required only where
+     * the caller asked for it (MESA_LOADER_DRIVER_OVERRIDE=zink: OpenGL on the
+     * PowerVR's Vulkan driver); a GPU with its own Gallium driver (the SGX543's
+     * sgx) draws OpenGL ES itself. */
+    if (strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe") || strstr(renderer, "swrast")) {
+        fprintf(stderr, "GPU-PROBE FAIL: a software renderer: renderer=%s\n", renderer);
+        return 1;
+    }
+    const char *override = getenv("MESA_LOADER_DRIVER_OVERRIDE");
+    if (override && !strcmp(override, "zink") && !strstr(renderer, "zink")) {
         fprintf(stderr, "GPU-PROBE FAIL: not Zink on a GPU: renderer=%s\n", renderer);
         return 1;
     }
