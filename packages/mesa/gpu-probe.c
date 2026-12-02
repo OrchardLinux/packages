@@ -6,7 +6,8 @@
  * Does what Labwc's GLES2 renderer does for one frame, without modesetting:
  * opens EGL on the render node, allocates one output buffer of the display's
  * size there, draws into it and reads it back. Exits 0 only if all of that
- * worked and the renderer is not a software one. It then also offers the
+ * worked and the renderer is a GPU (Zink on one where the desktop asks for it),
+ * not a software one. It then also offers the
  * buffer to the display controller as a framebuffer and says so in a
  * "GPU-PROBE NOTE" when the controller does not take it: that does not fail
  * the probe, because wlroots copies to the display where direct import is
@@ -22,6 +23,7 @@
 #include <fcntl.h>
 #include <gbm.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 #include <xf86drm.h>
@@ -111,8 +113,14 @@ int main(int argc, char **argv)
     CHECK(ctx != EGL_NO_CONTEXT);
     const char *renderer = (const char *)glGetString(GL_RENDERER);
     CHECK(renderer);
-    if (!strstr(renderer, "zink") || strstr(renderer, "llvmpipe") || strstr(renderer, "softpipe")) {
-        fprintf(stderr, "GPU-PROBE FAIL: not Zink on a GPU: renderer=%s\n", renderer);
+    /* A GPU, not Mesa's software rasterizers: Zink on a Vulkan driver (the
+     * PowerVR GPUs, which have no OpenGL driver of their own) or a GPU's own
+     * OpenGL driver (asahi on the A12). */
+    const char *zink = getenv("MESA_LOADER_DRIVER_OVERRIDE");
+    int want_zink = zink && !strcmp(zink, "zink");
+    if ((want_zink && !strstr(renderer, "zink")) || strstr(renderer, "llvmpipe") ||
+        strstr(renderer, "softpipe") || strstr(renderer, "swrast")) {
+        fprintf(stderr, "GPU-PROBE FAIL: not %s: renderer=%s\n", want_zink ? "Zink on a GPU" : "a GPU", renderer);
         return 1;
     }
 
