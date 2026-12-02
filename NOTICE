@@ -17,6 +17,10 @@ packages/labwc: Labwc, GPL-2.0-only.
   omarchy-a's desktop/build-labwc (Henrik Klee; ARMv7 by Shayne Legault).
   patches/0001 to 0004: Henrik Klee.
   patches/0005: Berkay Kösebay (omarchy-a PR #46).
+packages/libqmi: libqmi, GPL-2.0-or-later (library LGPL-2.1-or-later); the freedesktop.org
+  mobile-broadband project, https://gitlab.freedesktop.org/mobile-broadband/libqmi.
+  Recipe: after Arch Linux's libqmi PKGBUILD (Maintainer: Jan Alexander Steffens (heftig)).
+  patches/0001, 0002: Tom Ballard (authorship in each patch's header), submitted upstream.
 packages/libva-v4l2-request: libva-v4l2_request, GPL-3.0-only; Ondrej Jirman and contributors,
   https://xff.cz/git/libva-v4l2_request. The archive beside the recipe is that repository's tree at
   commit cac6ece0e23ac1f944dd3af266680aff0c3184df (git archive); COPYING is in it and in the package.

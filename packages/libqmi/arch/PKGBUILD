@@ -1,0 +1,73 @@
+# Orchard: libqmi with ../patches, in the place of Arch's libqmi. The name is
+# Arch's and [orchard] is listed first, so `pacman -S libqmi` and
+# `pacman -Syu` take this one; the epoch puts it above whatever Arch build a
+# system already has.
+#
+# The patches let a device be opened whose firmware has no CTL Get Version
+# Info, as the Qualcomm MDM9625 baseband of the iPhone 6 (n61) has not:
+# without them ModemManager, which always asks for version info, gives the
+# port up and lists no modem. Any QMI modem with such firmware gains; one
+# that answers is unchanged. They are on their way upstream; drop them when
+# a libqmi release has them.
+#
+# Based on Arch's recipe (Maintainer: Jan Alexander Steffens (heftig)
+# <heftig@archlinux.org>): the same dependencies and build, from the release
+# tag's commit, without the documentation package (Arch's libqmi-docs).
+
+pkgname=libqmi
+_commit=e3d79ed3f7fdc6a7fa8b374860b1c23a8f172812
+epoch=1
+pkgver=1.38.0
+pkgrel=1
+pkgdesc="QMI modem protocol helper library, with OrchardLinux patches"
+url="https://www.freedesktop.org/wiki/Software/libqmi/"
+arch=('aarch64' 'armv7h')
+license=('GPL-2.0-or-later')
+depends=(
+  bash
+  glib2
+  glibc
+  libgcc
+  libgudev
+  libmbim
+  libqrtr-glib
+)
+makedepends=(
+  bash-completion
+  gobject-introspection
+  help2man
+  meson
+)
+provides=(libqmi-glib.so)
+_patches=(
+  0001-test-port-context-allow-queueing-several-expected-co.patch
+  0002-qmi-device-open-devices-without-CTL-Get-Version-Info.patch
+)
+source=("libqmi-${_commit}.tar.gz::https://gitlab.freedesktop.org/mobile-broadband/libqmi/-/archive/${_commit}/libqmi-${_commit}.tar.gz"
+        "${_patches[@]}")
+sha256sums=('d648320b074d847c41fb42bf80827f600bb367f286108e1a1f63d9c06dc9ed81'
+            '9884ffbaaea742ffa9ec5c373651786f3a50871dfaaf9d896a75cf0b25e8239e'
+            '7e97227b6f5824ab7339d483a163eb0f7c8a0555e2fe25ad7fc71a56274c6b8d')
+
+prepare() {
+  local patch
+  for patch in "${_patches[@]}"; do
+    patch --batch --fuzz=0 -d "libqmi-${_commit}" -p1 -i "${srcdir}/${patch}"
+  done
+}
+
+build() {
+  arch-meson "libqmi-${_commit}" build -D gtk_doc=false
+  meson compile -C build
+}
+
+check() {
+  # libqmi's own tests, with the patches' test-device-open: a device that
+  # answers version info with InvalidQmiCommand opens; another error still
+  # fails the open.
+  meson test -C build --print-errorlogs
+}
+
+package() {
+  meson install -C build --destdir "${pkgdir}"
+}

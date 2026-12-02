@@ -1,0 +1,119 @@
+From 6bf44851124335e9769f3de75c4920d1a54025dc Mon Sep 17 00:00:00 2001
+From: Tom Ballard <tom.ballard08@googlemail.com>
+Date: Wed, 2 Dec 2026 17:13:16 +0000
+Subject: [PATCH 1/2] test-port-context: allow queueing several expected
+ commands
+
+A test may need the device to exchange several messages in a row
+without returning to the test between them (e.g. a device open that
+also queries version info). Keep the expected commands and their
+responses in queues, consumed in order, instead of a single pair.
+
+Assisted-by: LLM
+Signed-off-by: Tom Ballard <tom.ballard08@googlemail.com>
+---
+ src/libqmi-glib/test/test-port-context.c | 42 ++++++++++++++----------
+ 1 file changed, 24 insertions(+), 18 deletions(-)
+
+diff --git a/src/libqmi-glib/test/test-port-context.c b/src/libqmi-glib/test/test-port-context.c
+index c647e8a..2863783 100644
+--- a/src/libqmi-glib/test/test-port-context.c
++++ b/src/libqmi-glib/test/test-port-context.c
+@@ -38,8 +38,9 @@ struct _TestPortContext {
+     GSocketService *socket_service;
+     GList *clients;
+     GMutex command_mutex;
+-    GByteArray *command;
+-    GByteArray *response;
++    /* Expected commands and their responses, in order */
++    GQueue commands;
++    GQueue responses;
+ };
+ 
+ /*****************************************************************************/
+@@ -91,13 +92,16 @@ test_port_context_set_command (TestPortContext *ctx,
+ {
+     g_mutex_lock (&ctx->command_mutex);
+     {
+-        g_assert (!ctx->command);
+-        ctx->command = g_byte_array_append (g_byte_array_sized_new (command_size), command, command_size);
+-        qmi_message_set_transaction_id ((QmiMessage *)ctx->command, transaction_id);
++        GByteArray *expected_command;
++        GByteArray *expected_response;
+ 
+-        g_assert (!ctx->response);
+-        ctx->response = g_byte_array_append (g_byte_array_sized_new (response_size), response, response_size);
+-        qmi_message_set_transaction_id ((QmiMessage *)ctx->response, transaction_id);
++        expected_command = g_byte_array_append (g_byte_array_sized_new (command_size), command, command_size);
++        qmi_message_set_transaction_id ((QmiMessage *)expected_command, transaction_id);
++        g_queue_push_tail (&ctx->commands, expected_command);
++
++        expected_response = g_byte_array_append (g_byte_array_sized_new (response_size), response, response_size);
++        qmi_message_set_transaction_id ((QmiMessage *)expected_response, transaction_id);
++        g_queue_push_tail (&ctx->responses, expected_response);
+     }
+     g_mutex_unlock (&ctx->command_mutex);
+ }
+@@ -112,6 +116,7 @@ process_next_command (TestPortContext *ctx,
+     gsize         message_raw_length;
+     gchar        *expected;
+     gchar        *received;
++    GByteArray   *command;
+     GByteArray   *response;
+ 
+     /* Every message received must start with the QMUX or QRTR marker.
+@@ -141,8 +146,9 @@ process_next_command (TestPortContext *ctx,
+      * different), compared to a simple memcmp(). */
+     g_mutex_lock (&ctx->command_mutex);
+     {
+-        g_assert (ctx->command);
+-        expected = str_hex (ctx->command->data, ctx->command->len, ':');
++        command = g_queue_pop_head (&ctx->commands);
++        g_assert (command);
++        expected = str_hex (command->data, command->len, ':');
+     }
+     g_mutex_unlock (&ctx->command_mutex);
+ 
+@@ -151,14 +157,12 @@ process_next_command (TestPortContext *ctx,
+     g_free (expected);
+     g_free (received);
+     qmi_message_unref (message);
+-    g_byte_array_unref (ctx->command);
+-    ctx->command = NULL;
++    g_byte_array_unref (command);
+ 
+     /* Command Expected == Received, so now return the Response */
+     g_mutex_lock (&ctx->command_mutex);
+     {
+-        response = ctx->response;
+-        ctx->response = NULL;
++        response = g_queue_pop_head (&ctx->responses);
+     }
+     g_mutex_unlock (&ctx->command_mutex);
+ 
+@@ -423,10 +427,10 @@ test_port_context_free (TestPortContext *ctx)
+         g_object_unref (ctx->socket_service);
+     }
+     g_free (ctx->name);
+-    if (ctx->command)
+-        g_byte_array_unref (ctx->command);
+-    if (ctx->response)
+-        g_byte_array_unref (ctx->response);
++    while (!g_queue_is_empty (&ctx->commands))
++        g_byte_array_unref (g_queue_pop_head (&ctx->commands));
++    while (!g_queue_is_empty (&ctx->responses))
++        g_byte_array_unref (g_queue_pop_head (&ctx->responses));
+     g_slice_free (TestPortContext, ctx);
+ }
+ 
+@@ -440,5 +444,7 @@ test_port_context_new (const gchar *name)
+     g_cond_init (&ctx->ready_cond);
+     g_mutex_init (&ctx->ready_mutex);
+     g_mutex_init (&ctx->command_mutex);
++    g_queue_init (&ctx->commands);
++    g_queue_init (&ctx->responses);
+     return ctx;
+ }
+-- 
+2.56.0
+
