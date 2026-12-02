@@ -1,0 +1,37 @@
+# Based on Arch Linux extra/quickshell 0.3.2-1 (Caleb Maclennan).
+pkgname=quickshell
+pkgver=0.3.2
+pkgrel=1.1
+pkgdesc='Flexible toolkit for making desktop shells with QtQuick'
+arch=(armv7h)
+url='https://git.outfoxxed.me/quickshell/quickshell'
+license=(LGPL-3.0-only)
+depends=(cpptrace libcpptrace.so glibc hicolor-icon-theme jemalloc libjemalloc.so
+         libdrm libgcc libgcc_s.so libglvnd libEGL.so libOpenGL.so libpipewire
+         libpipewire-0.3.so libstdc++ libstdc++.so libxcb mesa pam libpam.so
+         polkit qt6-base qt6-declarative qt6-svg qt6-wayland wayland libwayland-client.so)
+makedepends=(cli11 cmake ninja qt6-shadertools spirv-tools vulkan-headers wayland-protocols)
+source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz"
+        local-qml-cache.patch)
+sha256sums=('f14115a73c9fff6aa6399f924b632e88c3ce2cead2657f814a7825341f35baad'
+            '2e7beb136fae87d2e417259555c3e4480823f9848ad535c9f1ab88a7c4f2508e')
+options=(!debug !lto)
+
+prepare() {
+    cd "$pkgname"
+    patch -Np1 -i "$srcdir/local-qml-cache.patch"
+}
+
+build() {
+    cmake -S "$pkgname" -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DINSTALL_QML_PREFIX=lib/qt6/qml \
+        -DDISTRIBUTOR='Arch Linux ARM (N42)'
+    cmake --build build
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install build
+    install -Dm644 "$pkgname/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

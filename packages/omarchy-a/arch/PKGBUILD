@@ -83,7 +83,7 @@ depends=(
 # Omacalc from upstream Omarchy's repository, signed with its key.
 depends_aarch64=(mesa libva-v4l2-request omarchy-keyring omacalc)
 # Upstream Omarchy publishes nothing for ARMv7: Omacalc is [orchard]'s.
-depends_armv7h=(omacalc)
+depends_armv7h=(omacalc webkit2gtk-4.1 python-gobject quickshell=0.3.2-1.1)
 # The keyboard (wvkbd) and the cursor helper (wtype) are compiled in build().
 makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo)
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
