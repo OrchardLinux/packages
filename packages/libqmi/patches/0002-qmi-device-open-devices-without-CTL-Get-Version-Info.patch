@@ -1,0 +1,302 @@
+From 68874b65a8f2f2947d132281abd0bd65fbc1b121 Mon Sep 17 00:00:00 2001
+From: Tom Ballard <tom.ballard08@googlemail.com>
+Date: Wed, 2 Dec 2026 17:13:16 +0000
+Subject: [PATCH 2/2] qmi-device: open devices without CTL Get Version Info
+ support
+
+Some firmware does not implement CTL Get Version Info and replies with
+InvalidQmiCommand (seen on the Qualcomm MDM9625 baseband of the Apple
+iPhone 6, which otherwise serves DMS, NAS, UIM and WDS fine). Opening
+such a device with QMI_DEVICE_OPEN_FLAGS_VERSION_INFO failed, so
+ModemManager, which always opens with that flag, could not use the
+port at all ("port is not QMI-capable").
+
+A protocol error reply still proves the device is up, which is what
+the version info retries wait for. On InvalidQmiCommand or
+NotSupported, continue the open without a service list: as with QRTR
+endpoints, every service is then assumed supported and client
+allocation tells otherwise. Other errors still fail the open.
+
+Assisted-by: LLM
+Signed-off-by: Tom Ballard <tom.ballard08@googlemail.com>
+---
+ src/libqmi-glib/qmi-device.c            |  18 ++
+ src/libqmi-glib/test/meson.build        |   1 +
+ src/libqmi-glib/test/test-device-open.c | 224 ++++++++++++++++++++++++
+ 3 files changed, 243 insertions(+)
+ create mode 100644 src/libqmi-glib/test/test-device-open.c
+
+diff --git a/src/libqmi-glib/qmi-device.c b/src/libqmi-glib/qmi-device.c
+index 9299d72..01d2eb7 100644
+--- a/src/libqmi-glib/qmi-device.c
++++ b/src/libqmi-glib/qmi-device.c
+@@ -2425,6 +2425,24 @@ open_version_info_ready (QmiClientCtl *client_ctl,
+ 
+     /* Check result of the QMI operation */
+     if (!qmi_message_ctl_get_version_info_output_get_result (output, &error)) {
++        /* Some firmware (e.g. the MDM9625 in the iPhone 6) does not implement
++         * CTL Get Version Info at all and replies InvalidQmiCommand. A reply
++         * still means the device is up, which is what this step waits for, so
++         * go on without a service list: as with QRTR, every service is then
++         * assumed to be supported, and allocating a client tells otherwise. */
++        if (g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_INVALID_QMI_COMMAND) ||
++            g_error_matches (error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_NOT_SUPPORTED)) {
++            g_debug ("[%s] version info not supported by the device (%s): assuming every service is supported",
++                     qmi_file_get_path_display (self->priv->file),
++                     error->message);
++            g_error_free (error);
++            qmi_message_ctl_get_version_info_output_unref (output);
++            g_clear_pointer (&self->priv->supported_services, g_array_unref);
++            ctx->step++;
++            device_open_step (task);
++            return;
++        }
++
+         g_task_return_error (task, error);
+         g_object_unref (task);
+         qmi_message_ctl_get_version_info_output_unref (output);
+diff --git a/src/libqmi-glib/test/meson.build b/src/libqmi-glib/test/meson.build
+index eef0821..59fbd13 100644
+--- a/src/libqmi-glib/test/meson.build
++++ b/src/libqmi-glib/test/meson.build
+@@ -19,6 +19,7 @@ deps = [
+ ]
+ 
+ test_units += {'test-generated': {'sources': sources, 'dependencies': deps}}
++test_units += {'test-device-open': {'sources': files('test-device-open.c', 'test-port-context.c'), 'dependencies': deps}}
+ 
+ test_env += {
+   'G_TEST_BUILDDIR': meson.current_build_dir(),
+diff --git a/src/libqmi-glib/test/test-device-open.c b/src/libqmi-glib/test/test-device-open.c
+new file mode 100644
+index 0000000..53e0851
+--- /dev/null
++++ b/src/libqmi-glib/test/test-device-open.c
+@@ -0,0 +1,224 @@
++/* -*- Mode: C; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*- */
++/*
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 2 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details:
++ */
++
++#include <sys/types.h>
++#include <unistd.h>
++#include <string.h>
++
++#include <libqmi-glib.h>
++
++#include "test-port-context.h"
++
++/* Opening a device with QMI_DEVICE_OPEN_FLAGS_VERSION_INFO against a device
++ * whose firmware does not implement CTL Get Version Info. */
++
++typedef struct {
++    GMainLoop       *loop;
++    gchar           *path;
++    TestPortContext *ctx;
++    QmiDevice       *device;
++    gboolean         opened;
++    GError          *error;
++} Context;
++
++static void
++device_new_ready (GObject      *source,
++                  GAsyncResult *res,
++                  Context      *ctx)
++{
++    GError *error = NULL;
++
++    ctx->device = qmi_device_new_finish (res, &error);
++    g_assert_no_error (error);
++    g_assert (QMI_IS_DEVICE (ctx->device));
++    g_main_loop_quit (ctx->loop);
++}
++
++static void
++device_open_ready (QmiDevice    *device,
++                   GAsyncResult *res,
++                   Context      *ctx)
++{
++    ctx->opened = qmi_device_open_finish (device, res, &ctx->error);
++    g_main_loop_quit (ctx->loop);
++}
++
++static void
++device_close_ready (QmiDevice    *device,
++                    GAsyncResult *res,
++                    Context      *ctx)
++{
++    GError *error = NULL;
++
++    g_assert (qmi_device_close_finish (device, res, &error));
++    g_assert_no_error (error);
++    g_main_loop_quit (ctx->loop);
++}
++
++/* Opens a virtual device through the proxy, asking for version info; the
++ * device answers the version info request with the given protocol error. */
++static void
++open_with_version_info_error (Context *ctx,
++                              guint16  error_code)
++{
++    static guint32 num = 0;
++    GFile *file;
++    guint8 proxy_open[] = {
++        0x01,       /* marker */
++        0x22, 0x00, /* length */
++        0x00,       /* flags */
++        0x00,       /* service CTL */
++        0x00,       /* client */
++        0x00,       /* flags */
++        0xFF,       /* transaction */
++        0x00, 0xFF, /* message: Internal proxy open */
++        0x17, 0x00, /* tlv length */
++        0x01,       /* type */
++        0x14, 0x00, /* length */
++        0x2F, 0x64, 0x65, 0x76, 0x2F, 0x76, 0x69, 0x72, 0x74, 0x75, 0x61, 0x6C, 0x2F, 0x71, 0x6D, 0x69, 0x00, 0x00, 0x00, 0x00
++    };
++    guint8 proxy_open_response[] = {
++        0x01,       /* marker */
++        0x12, 0x00, /* length */
++        0x00,       /* flags */
++        0x00,       /* service CTL */
++        0x00,       /* client */
++        0x01,       /* flags */
++        0xFF,       /* transaction */
++        0x00, 0xFF, /* message: Internal proxy open */
++        0x07, 0x00, /* tlv length */
++        0x02,       /* type: Result */
++        0x04, 0x00, /* length */
++        0x00, 0x00, /* error status */
++        0x00, 0x00, /* error code */
++    };
++    guint8 version_info[] = {
++        0x01,       /* marker */
++        0x0B, 0x00, /* length */
++        0x00,       /* flags */
++        0x00,       /* service CTL */
++        0x00,       /* client */
++        0x00,       /* flags */
++        0xFF,       /* transaction */
++        0x21, 0x00, /* message: Get Version Info */
++        0x00, 0x00, /* tlv length */
++    };
++    guint8 version_info_response[] = {
++        0x01,       /* marker */
++        0x12, 0x00, /* length */
++        0x00,       /* flags */
++        0x00,       /* service CTL */
++        0x00,       /* client */
++        0x01,       /* flags */
++        0xFF,       /* transaction */
++        0x21, 0x00, /* message: Get Version Info */
++        0x07, 0x00, /* tlv length */
++        0x02,       /* type: Result */
++        0x04, 0x00, /* length */
++        0x01, 0x00, /* error status: failure */
++        0x00, 0x00, /* error code, set below */
++    };
++
++    version_info_response[17] = error_code & 0xFF;
++    version_info_response[18] = error_code >> 8;
++
++    ctx->path = g_strdup_printf ("/dev/qmi%08lu%04u", (gulong) getpid (), num++);
++    g_assert_cmpuint (strlen (ctx->path), ==, 20);
++    memcpy (&proxy_open[15], ctx->path, strlen (ctx->path));
++
++    ctx->loop = g_main_loop_new (NULL, FALSE);
++    ctx->ctx = test_port_context_new (ctx->path);
++    test_port_context_start (ctx->ctx);
++
++    file = g_file_new_for_path (ctx->path);
++    g_async_initable_new_async (QMI_TYPE_DEVICE,
++                                G_PRIORITY_DEFAULT,
++                                NULL,
++                                (GAsyncReadyCallback) device_new_ready,
++                                ctx,
++                                QMI_DEVICE_FILE,          file,
++                                QMI_DEVICE_NO_FILE_CHECK, TRUE,
++                                QMI_DEVICE_PROXY_PATH,    ctx->path,
++                                NULL);
++    g_object_unref (file);
++    g_main_loop_run (ctx->loop);
++
++    test_port_context_set_command (ctx->ctx,
++                                   proxy_open, G_N_ELEMENTS (proxy_open),
++                                   proxy_open_response, G_N_ELEMENTS (proxy_open_response),
++                                   1);
++    test_port_context_set_command (ctx->ctx,
++                                   version_info, G_N_ELEMENTS (version_info),
++                                   version_info_response, G_N_ELEMENTS (version_info_response),
++                                   2);
++
++    qmi_device_open (ctx->device,
++                     QMI_DEVICE_OPEN_FLAGS_PROXY | QMI_DEVICE_OPEN_FLAGS_VERSION_INFO,
++                     1,
++                     NULL,
++                     (GAsyncReadyCallback) device_open_ready,
++                     ctx);
++    g_main_loop_run (ctx->loop);
++}
++
++static void
++context_clear (Context *ctx)
++{
++    if (ctx->opened) {
++        qmi_device_close_async (ctx->device, 10, NULL,
++                                (GAsyncReadyCallback) device_close_ready,
++                                ctx);
++        g_main_loop_run (ctx->loop);
++    }
++    g_clear_object (&ctx->device);
++    g_clear_error (&ctx->error);
++    test_port_context_stop (ctx->ctx);
++    test_port_context_free (ctx->ctx);
++    g_main_loop_unref (ctx->loop);
++    g_free (ctx->path);
++}
++
++static void
++test_open_without_version_info (void)
++{
++    Context ctx = { 0 };
++
++    /* InvalidQmiCommand: the device answered, it just has no such command */
++    open_with_version_info_error (&ctx, QMI_PROTOCOL_ERROR_INVALID_QMI_COMMAND);
++    g_assert_no_error (ctx.error);
++    g_assert (ctx.opened);
++    g_assert (qmi_device_is_open (ctx.device));
++    context_clear (&ctx);
++}
++
++static void
++test_open_version_info_failure (void)
++{
++    Context ctx = { 0 };
++
++    /* Any other failure still fails the open */
++    open_with_version_info_error (&ctx, QMI_PROTOCOL_ERROR_INTERNAL);
++    g_assert_error (ctx.error, QMI_PROTOCOL_ERROR, QMI_PROTOCOL_ERROR_INTERNAL);
++    g_assert (!ctx.opened);
++    context_clear (&ctx);
++}
++
++int main (int argc, char **argv)
++{
++    g_test_init (&argc, &argv, NULL);
++
++    g_test_add_func ("/libqmi-glib/device/open/without-version-info", test_open_without_version_info);
++    g_test_add_func ("/libqmi-glib/device/open/version-info-failure", test_open_version_info_failure);
++
++    return g_test_run ();
++}
+-- 
+2.56.0
+
