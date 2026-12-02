@@ -1,4 +1,5 @@
 # Based on Arch Linux extra/quickshell 0.3.2-1 (Caleb Maclennan).
+# Upstream v0.3.2 at 4f508be500dea6e5732cc3d50382a0048b17e7b1
 pkgname=quickshell
 pkgver=0.3.2
 pkgrel=1.1
