@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Orchard Blocks
+Comment=Touch-friendly falling-block game and GPU demonstration
+Exec=/usr/bin/orchard-blocks
+Icon=applications-games
+Terminal=false
+Categories=Game;
+StartupNotify=true

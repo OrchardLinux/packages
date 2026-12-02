@@ -1,0 +1,28 @@
+pkgname=orchard-blocks
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Touch-friendly falling-block game and GPU demonstration for Orchard tablets'
+arch=('aarch64')
+url='https://github.com/OrchardLinux/packages'
+license=('GPL-2.0-or-later')
+depends=('glibc' 'sdl2' 'mesa' 'vulkan-icd-loader')
+makedepends=('mesa' 'pkgconf')
+source=('orchard-blocks.c' 'orchard-blocks.desktop')
+sha256sums=('c687ac6afedef0aef7cff8a06c90a02ee977651ecc0c52ae003745a4e0247fae'
+            'f3e719b33a4bed8fbde62a25e0d149277b3dd57972c64a339beac06b4a21fa62')
+
+build() {
+  cc $CFLAGS $CPPFLAGS -Wall -Wextra orchard-blocks.c -o orchard-blocks \
+    $LDFLAGS $(pkg-config --cflags --libs sdl2) -lGLESv2
+}
+
+check() {
+  file orchard-blocks | grep -q ELF
+  grep -q '^Exec=/usr/bin/orchard-blocks$' orchard-blocks.desktop
+}
+
+package() {
+  install -Dm755 orchard-blocks "$pkgdir/usr/bin/orchard-blocks"
+  install -Dm644 orchard-blocks.desktop \
+    "$pkgdir/usr/share/applications/orchard-blocks.desktop"
+}
