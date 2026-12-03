@@ -6,7 +6,7 @@
 
 pkgname=linux-orchard-apple-4k
 _platform=apple-4k
-pkgver=0.3.21
+pkgver=0.3.22
 pkgrel=1
 pkgdesc="orchard's Linux kernel, modules, device trees and initrd for Apple A7, A8 and A8X"
 arch=('aarch64')
