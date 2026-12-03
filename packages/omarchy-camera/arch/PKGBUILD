@@ -1,0 +1,28 @@
+# Camera, Omarchy A's camera viewer, from its repository's releases. The
+# recipe is that repository's (pkgbuild/PKGBUILD), building the pinned
+# commit's archive instead of a checkout. tools/pkgrepo bump writes _commit,
+# pkgver, pkgrel and the archive's checksum when the repository moves (see
+# ../source.json). One Python file: nothing to compile.
+
+pkgname=omarchy-camera
+_commit=764ff0c04d8da4093405e82041587acee9fb9794
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Camera viewer for Omarchy: live picture, camera switch and shutter"
+arch=('aarch64' 'armv7h')
+url='https://github.com/johnbeatty/camera'
+license=('MIT')
+depends=('python' 'python-gobject' 'gtk3' 'gdk-pixbuf2' 'glib2' 'cairo' 'ffmpeg')
+makedepends=('make')
+source=("camera-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('c30dd27114564bdc02fdcaa9ca745a25ca69748c62952e1d5b83d2cba905a2e6')
+
+check() {
+    cd "camera-${_commit}"
+    PYTHONDONTWRITEBYTECODE=1 make check
+}
+
+package() {
+    make -C "camera-${_commit}" DESTDIR="${pkgdir}" install
+    install -Dm644 "camera-${_commit}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
