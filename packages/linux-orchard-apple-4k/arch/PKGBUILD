@@ -6,7 +6,7 @@
 
 pkgname=linux-orchard-apple-4k
 _platform=apple-4k
-pkgver=0.3.20
+pkgver=0.3.21
 pkgrel=1
 pkgdesc="orchard's Linux kernel, modules, device trees and initrd for Apple A7, A8 and A8X"
 arch=('aarch64')
@@ -20,7 +20,7 @@ source=("platform-${_platform}-${pkgver}.tar.gz::${url}/releases/download/v${pkg
         '05-orchard-boot-entries-save.hook'
         '95-orchard-boot-entries.hook')
 noextract=("platform-${_platform}-${pkgver}.tar.gz")
-sha256sums=('2e2a3c77bb8768468e13058c1d4f1cd5e3d9b4aec6a16e57aa0f3cc90110e818'
+sha256sums=('3ad90fda3850839992aec407b6ac3c2f7ae75fe062a16d2d53933c22a235d498'
             'e8933219691a50afe1d6943fae2df044a2c2fc3017b507f1a4e704cf0842615b'
             'fcc8693f613532d57e20f01512413b5572498af863b794750b4dd6fcff28ca2c')
 
