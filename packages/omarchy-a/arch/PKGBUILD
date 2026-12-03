@@ -46,6 +46,8 @@ depends=(
   firefox
   omafox
   omactivity
+  # Camera (johnbeatty/camera): a board without a camera node shows that it has none.
+  omarchy-camera
   # Files: Folio with touch mode, the file manager of every board.
   folio-touch
   fastfetch
