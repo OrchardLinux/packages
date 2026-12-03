@@ -1,0 +1,69 @@
+# Based on Omarchy's Quickshell recipe, pinned with its QtQuick workaround
+# and compatibility hook at omacom/omarchy-pkgs@2be7cd983944f50612338124ec6725da95dceb2e.
+pkgname=quickshell
+pkgver=0.3.2.r7.g2b4501a
+pkgrel=1.1
+pkgdesc='Flexible toolkit for making desktop shells with QtQuick'
+arch=('aarch64')
+url='https://github.com/quickshell-mirror/quickshell'
+license=('LGPL-3.0-only AND MIT')
+depends=(
+  cpptrace
+  glibc
+  hicolor-icon-theme
+  jemalloc
+  libdrm
+  libgcc
+  libglvnd
+  libpipewire
+  libstdc++
+  libxcb
+  mesa
+  pam
+  polkit
+  qt6-base
+  qt6-declarative
+  qt6-svg
+  qt6-wayland
+  wayland
+)
+makedepends=(
+  cli11
+  cmake
+  ninja
+  qt6-shadertools
+  spirv-tools
+  vulkan-headers
+  wayland-protocols
+)
+conflicts=(quickshell-git)
+_commit=2b4501a282689792b62e94f3fb30d8f512324fe6
+source=("quickshell-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz"
+        load_qtquick_611.patch
+        quickshell-check.hook
+        LICENSE.omarchy)
+sha256sums=('e09495c73f8bfbb8637a28e6d73bf84063631b49bb3cb6d3c9702c80dfa78f31'
+            '23b65d205d825f11a1cd8501acbc6e50250d09a6ce607e2ff8b3cf5d438bd0ce'
+            '8543e21aeaaa5441b73a679160e7601a957f16c433e8d6bd9257e80bd0e94083'
+            '717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2')
+
+prepare() {
+  cd "${pkgname}-${_commit}"
+  patch -Np1 --fuzz=0 -i "${srcdir}/load_qtquick_611.patch"
+}
+
+build() {
+  cmake -S "${pkgname}-${_commit}" -B build -G Ninja \
+    -D CMAKE_BUILD_TYPE=Release \
+    -D CMAKE_INSTALL_PREFIX=/usr \
+    -D INSTALL_QML_PREFIX=lib/qt6/qml \
+    -D GIT_REVISION="${_commit}" \
+    -D DISTRIBUTOR='OrchardLinux'
+  cmake --build build
+}
+
+package() {
+  DESTDIR="${pkgdir}" cmake --install build
+  install -Dm644 quickshell-check.hook -t "${pkgdir}/usr/share/libalpm/hooks"
+  install -Dm644 "${pkgname}-${_commit}/LICENSE" LICENSE.omarchy -t "${pkgdir}/usr/share/licenses/${pkgname}"
+}
