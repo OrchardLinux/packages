@@ -35,6 +35,9 @@ packages/folio-touch: Folio, MIT; David Heinemeier Hansson and contributors, htt
   with the touch mode of https://github.com/OrchardLinux/folio (Henrik Klee).
   Recipe: upstream Omarchy's (omacom/omarchy-pkgs pkgbuilds/folio, Maintainer: David Heinemeier Hansson)
   as OrchardLinux/folio's omarchy-a branch packaged it (pkgbuild/omarchy-a, Henrik Klee).
+packages/quickshell: Quickshell, LGPL-3.0-only; https://github.com/quickshell-mirror/quickshell.
+  Recipe, patches/load_qtquick_611.patch and the pacman hook: upstream Omarchy's (omacom/omarchy-pkgs
+  at 2be7cd983944f50612338124ec6725da95dceb2e, MIT, arch/LICENSE.omarchy), pinned by Berkay Kösebay.
 ci/rank-mirrors, ci/pacman-download: Henrik Klee, from omarchy-a.
 
 The armv7h build container is Arch Linux ARM's official root archive of 2026-08-05, fetched from the
