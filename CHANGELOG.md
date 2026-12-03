@@ -12,6 +12,10 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### orchard-blocks 0.1.0-1
+
+- Adds Orchard Blocks, a touch-friendly falling-block game and uncapped GPU demonstration with automatic play and audio.
+
 ### Updates follow releases
 
 - The kernel packages and `omarchy-a` move to a new orchard or Omarchy A
