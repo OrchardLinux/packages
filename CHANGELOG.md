@@ -12,6 +12,18 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omarchy-a 0.4.8-3
+
+- yay is installed with Omarchy A on 64-bit tablets, from upstream Omarchy's
+  repository, so the menu's AUR entries (Install > Browser > Brave,
+  Install > AUR and others) can install. ARMv7 tablets stay without it.
+
+### omarchy-a 0.4.8-2
+
+- Network Speed Test works: the speed test client (`omarchy-speedtest`) is
+  installed with Omarchy A, from upstream Omarchy's repository on 64-bit
+  tablets and from [orchard] on ARMv7.
+
 ### Updates follow releases
 
 - The kernel packages and `omarchy-a` move to a new orchard or Omarchy A
