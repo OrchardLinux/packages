@@ -1,0 +1,37 @@
+# ARMv7 build of Omarchy's network speed test client, the program behind the
+# Network Speed Test panel (omarchy-network-speedtest runs
+# /usr/lib/omarchy/speedtest). 64-bit tablets take omarchy-speedtest from
+# upstream Omarchy's repository, which builds it for amd64 and arm64 only.
+# Standard library only, no cgo. tools/pkgrepo bump writes _commit, pkgver,
+# pkgrel and the archive's checksum when the repository tags a release (see
+# ../source.json).
+
+pkgname=omarchy-speedtest
+_commit=d1115fc1440bcc856da68666c54149f1e0f0fd4b
+pkgver=0.2.4
+pkgrel=1
+pkgdesc="Omarchy's network speed test client for speed.omarchy.org"
+arch=('armv7h')
+url='https://github.com/omacom/omarchy-speedtest'
+license=('MIT')
+makedepends=('go')
+source=("omarchy-speedtest-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('232a11e6ff4d5ddde4b5f5369cd1e3d99af3f73c2aa287440b703600f4ad0492')
+
+build() {
+  cd "omarchy-speedtest-${_commit}"
+  export CGO_ENABLED=0 GOFLAGS='-trimpath -mod=readonly -modcacherw'
+  go build -ldflags "-s -w -X main.version=${pkgver}" -o omarchy-speedtest .
+}
+
+check() {
+  cd "omarchy-speedtest-${_commit}"
+  # The tests measure against a stand-in server on the loopback.
+  CGO_ENABLED=0 go test ./...
+}
+
+package() {
+  cd "omarchy-speedtest-${_commit}"
+  install -Dm755 omarchy-speedtest "${pkgdir}/usr/lib/omarchy/speedtest"
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

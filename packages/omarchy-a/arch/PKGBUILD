@@ -18,7 +18,7 @@
 
 pkgname=omarchy-a
 pkgver=0.4.8
-pkgrel=1
+pkgrel=2
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omarchy-a'
@@ -80,10 +80,11 @@ depends=(
   udisks2
 )
 # 64-bit: Mesa from OrchardLinux's fork and the VA-API bridge, both [orchard]'s;
-# Omacalc from upstream Omarchy's repository, signed with its key.
-depends_aarch64=(mesa libva-v4l2-request omarchy-keyring omacalc)
-# Upstream Omarchy publishes nothing for ARMv7: Omacalc is [orchard]'s.
-depends_armv7h=(omacalc)
+# Omacalc and the Network Speed Test's client (/usr/lib/omarchy/speedtest)
+# from upstream Omarchy's repository, signed with its key.
+depends_aarch64=(mesa libva-v4l2-request omarchy-keyring omacalc omarchy-speedtest)
+# Upstream Omarchy publishes nothing for ARMv7: both are [orchard]'s.
+depends_armv7h=(omacalc omarchy-speedtest)
 # The keyboard (wvkbd) and the cursor helper (wtype) are compiled in build().
 makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo)
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
