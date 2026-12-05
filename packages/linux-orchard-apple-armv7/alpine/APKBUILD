@@ -5,7 +5,7 @@
 # checksum (`tools/pkgrepo orchard-release VERSION` writes both).
 pkgname=linux-orchard-apple-armv7
 _platform=apple-armv7
-pkgver=0.3.22
+pkgver=0.3.23
 pkgrel=0
 pkgdesc="orchard's Linux kernel, modules, device trees and initrd for Apple 32-bit SoCs (A5 to A6X)"
 url="https://github.com/OrchardLinux/orchard"
@@ -26,5 +26,5 @@ package() {
 }
 
 sha512sums="
-9463b4a9b60779c5d3cc007aadbf6b6cd43b5c562f7c659f48034797c84dc558bac788a3615bd11639556dc2c21d6c39f3ef6c05a2540cc6b2b55b6e85d4e540  platform-$_platform-$pkgver.tar.gz
+0cec0120e7686d9c7b1e5d377d708bc2aa8f6243f8e6280f6ebce8da4f1e6cb341cac7c2e142ee951715d07327ac27b4b5d953f36de89470eebcad315ef8e0fe  platform-$_platform-$pkgver.tar.gz
 "
