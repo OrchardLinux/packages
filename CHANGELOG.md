@@ -19,6 +19,11 @@ to `main` publishes every changed version at once, so when merging, rename
   it the same hour. The kernel packages no longer wait for someone to move
   them by hand.
 
+### omarchy-a 0.4.10-2
+
+- Emoji show in colour in the terminal, TUIs and Firefox instead of blank
+  boxes: the package now depends on Noto Color Emoji (about 10 MB installed).
+
 ### labwc 1:0.20.2-13
 
 - A fast swipe up from the bottom edge no longer plays the overview on the
