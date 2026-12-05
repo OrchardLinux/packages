@@ -12,6 +12,15 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+## 2026-12-06
+
+### mesa 1:27.0.0.6-2
+
+- The Vulkan drivers (the PowerVR GPUs of the A7 to A10, and the A12's
+  Honeykrisp) are built without their internal self-checks, as Arch builds
+  Mesa and as the OpenGL drivers already were: a little less CPU per frame,
+  and a driver check that fails no longer aborts the app (brkosebay).
+
 ### Updates follow releases
 
 - The kernel packages and `omarchy-a` move to a new orchard or Omarchy A
