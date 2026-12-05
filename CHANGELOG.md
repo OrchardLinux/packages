@@ -12,6 +12,11 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omarchy-a 0.4.10-2
+
+- Apps that run in a terminal, and the menu's Install or Remove Package
+  entries, open in foot: the package now depends on xdg-terminal-exec.
+
 ### Updates follow releases
 
 - The kernel packages and `omarchy-a` move to a new orchard or Omarchy A
