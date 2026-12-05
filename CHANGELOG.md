@@ -14,6 +14,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## 2026-12-06
 
+### wlroots0.20 1:0.20.2-3
+
+- Changing the display's refresh rate at the same resolution, such as
+  ProMotion's 120, 60 and 24 Hz on the iPad Pro 10.5, no longer flashes a
+  black frame before the desktop repaints (grierj).
+
 ### omarchy-a 0.4.10-4
 
 - Network Speed Test works: the speed test client (`omarchy-speedtest`) is
