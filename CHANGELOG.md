@@ -12,6 +12,11 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### wlroots0.20 1:0.20.2-3
+
+- Changing the display's refresh rate at the same resolution no longer
+  flashes a black frame before the compositor repaints.
+
 ### Updates follow releases
 
 - The kernel packages and `omarchy-a` move to a new orchard or Omarchy A
