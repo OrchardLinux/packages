@@ -6,7 +6,7 @@
 
 pkgname=linux-orchard-apple-16k
 _platform=apple-16k
-pkgver=0.3.23
+pkgver=0.3.24
 pkgrel=1
 pkgdesc="orchard's Linux kernel, modules, device trees and initrd for Apple A9 and later (16 KiB pages)"
 arch=('aarch64')
