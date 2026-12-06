@@ -89,8 +89,10 @@ depends=(
 depends_aarch64=(mesa libva-v4l2-request omarchy-keyring omacalc)
 # Upstream Omarchy publishes nothing for ARMv7: Omacalc is [orchard]'s.
 depends_armv7h=(omacalc)
-# The keyboard (wvkbd) and the cursor helper (wtype) are compiled in build().
-makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo)
+# The keyboard (wvkbd), the cursor helper (wtype) and the power daemon
+# (omarchy-powerd, which talks to logind through sd-bus: systemd-libs has its
+# headers) are compiled in build().
+makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-libs)
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
 conflicts=(omarchy)
 install=omarchy-a.install
