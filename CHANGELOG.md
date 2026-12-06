@@ -14,6 +14,16 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## 2026-12-06
 
+### omarchy-a 0.4.10-4
+
+- Network Speed Test works: the speed test client (`omarchy-speedtest`) is
+  installed with Omarchy A, from upstream Omarchy's repository on 64-bit
+  tablets and from [orchard] on ARMv7 (jannyg).
+- yay is installed with Omarchy A on 64-bit tablets, from upstream Omarchy's
+  repository, so the menu's AUR entries (Install > Browser > Brave,
+  Install > AUR and others) can install. ARMv7 tablets stay without it
+  (jannyg).
+
 ### omarchy-a 0.4.10-3
 
 - Emoji show in colour in the terminal, TUIs and Firefox instead of blank
