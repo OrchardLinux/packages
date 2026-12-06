@@ -14,6 +14,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## 2026-12-06
 
+### omarchy-a 0.4.10-3
+
+- Emoji show in colour in the terminal, TUIs and Firefox instead of blank
+  boxes: the package now depends on Noto Color Emoji (about 10 MB installed)
+  (ozz1ee-dev).
+
 ### omarchy-a 0.4.10-2
 
 - Apps that run in a terminal, and the menu's Install or Remove Package
