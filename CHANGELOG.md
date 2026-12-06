@@ -14,6 +14,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## 2026-12-06
 
+### omarchy-a 0.4.10-2
+
+- Apps that run in a terminal, and the menu's Install or Remove Package
+  entries, open in foot: the package now depends on xdg-terminal-exec
+  (ozz1ee-dev).
+
 ### mesa 1:27.0.0.6-2
 
 - The Vulkan drivers (the PowerVR GPUs of the A7 to A10, and the A12's
