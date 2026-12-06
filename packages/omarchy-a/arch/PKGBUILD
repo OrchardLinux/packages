@@ -94,7 +94,8 @@ depends_armv7h=(omacalc omarchy-speedtest)
 # The keyboard (wvkbd), the cursor helper (wtype) and the power daemon
 # (omarchy-powerd, which talks to logind through sd-bus: systemd-libs has its
 # headers) are compiled in build().
-makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-libs)
+# jq: package() lays upstream's English command texts under ours (desktop/install-tree).
+makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-libs jq)
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
 conflicts=(omarchy)
 install=omarchy-a.install
