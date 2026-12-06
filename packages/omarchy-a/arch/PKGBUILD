@@ -18,7 +18,7 @@
 
 pkgname=omarchy-a
 pkgver=0.4.10
-pkgrel=4
+pkgrel=5
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omarchy-a'
@@ -94,7 +94,8 @@ depends_armv7h=(omacalc omarchy-speedtest)
 # The keyboard (wvkbd), the cursor helper (wtype) and the power daemon
 # (omarchy-powerd, which talks to logind through sd-bus: systemd-libs has its
 # headers) are compiled in build().
-makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-libs)
+# jq: package() lays upstream's English command texts under ours (desktop/install-tree).
+makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-libs jq)
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
 conflicts=(omarchy)
 install=omarchy-a.install
