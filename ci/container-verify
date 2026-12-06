@@ -34,8 +34,12 @@ pacman -Sl orchard
 pacman -Dk
 pacman -Qk "${ours[@]}"
 [[ " ${ours[*]} " != *" labwc "* ]] || { [[ $(pacman -Qoq /usr/bin/labwc) == labwc ]]; labwc --version; }
-[[ " ${ours[*]} " != *" mesa "* ]] ||
-  [[ $(pacman -Qoq /usr/lib/libEGL_mesa.so.0 /usr/lib/libgbm.so.1 /usr/lib/libvulkan_powervr_mesa.so /usr/lib/orchard/gpu-probe | sort -u) == mesa ]]
+if [[ " ${ours[*]} " == *" mesa "* ]]; then
+  # The GPU's own driver: PowerVR Vulkan on aarch64, the SGX543's on armv7h.
+  driver=/usr/lib/libvulkan_powervr_mesa.so
+  [[ $ORCHARD_ARCH != armv7h ]] || driver=/usr/lib/dri/apple_sgx_dri.so
+  [[ $(pacman -Qoq /usr/lib/libEGL_mesa.so.0 /usr/lib/libgbm.so.1 "$driver" /usr/lib/orchard/gpu-probe | sort -u) == mesa ]]
+fi
 # A kernel package installs, and on a system the Orchard installer did not set up
 # (no /etc/orchard/boot-entry) its hooks write and keep nothing.
 pacman -Rdd --noconfirm wireless-regdb 2>/dev/null || true

@@ -12,6 +12,14 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### mesa 1:27.0.0.6-3
+
+- The 32-bit iPads and iPhones (A5, A5X, A6) get Orchard's Mesa too, with
+  the SGX543 GPU's own OpenGL ES driver: where the board's GPU firmware is
+  installed and the GPU check passes, the desktop draws on the GPU; anywhere
+  else it keeps drawing on the CPU (brkosebay, rzxvx, Simone99). Nothing
+  changes on the 64-bit boards.
+
 ## 2026-12-06
 
 ### mesa 1:27.0.0.6-2
