@@ -12,6 +12,11 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### wgpu-native 27.0.4.1-2
+
+- New on 64-bit tablets: the Vulkan WebGPU library that Omaweb's WebKit uses
+  for WebGPU pages, with DMA-BUF presentation for its compositor.
+
 ### omarchy-a 0.4.10-7
 
 - Omaweb, the very light browser, and Camera come with Omarchy A on every

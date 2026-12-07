@@ -4,7 +4,7 @@ _headers=7d3186c3dd2c708703524027b46b8703534ab3cc
 _core=27.0.3
 _hal=27.0.4
 pkgver=27.0.4.1
-pkgrel=1
+pkgrel=2
 pkgdesc='Native WebGPU library with Vulkan, WGSL and DMA-BUF canvas interop'
 arch=('aarch64' 'armv7h')
 url='https://github.com/gfx-rs/wgpu-native'
@@ -14,7 +14,8 @@ makedepends=('rust' 'cargo' 'clang')
 options=('!lto' '!debug')
 _patches=(0001-wgpu-hal-dmabuf-sync-extensions.patch
           0002-wgpu-dmabuf-c-api.patch
-          0003-webgpu-validation-and-initialization.patch)
+          0003-webgpu-validation-and-initialization.patch
+          0004-release-unsubmitted-command-buffers.patch)
 source=("wgpu-native-${_commit}.tar.gz::https://codeload.github.com/gfx-rs/wgpu-native/tar.gz/${_commit}"
         "webgpu-headers-${_headers}.tar.gz::https://codeload.github.com/webgpu-native/webgpu-headers/tar.gz/${_headers}"
         "https://static.crates.io/crates/wgpu-core/wgpu-core-${_core}.crate"
@@ -26,7 +27,8 @@ sha256sums=('414a4acdadf0d7e1a8cf08c5c433c8a40ffde38f6b2e8fcf610a78c76c5dff0b'
             '5b21cb61c57ee198bc4aff71aeadff4cbb80b927beb912506af9c780d64313ce'
             '530e0ba0df8cf2545f256c67948a3ef82b66a513c65c8be0ad8f3d379bfcdea1'
             '00561c9ae57ddcc4ff1a1fe817a70545e0df0154083b08a2e11716ab7d2035a4'
-            'b66242378c139dcb19efe6d421d6b77ee60534fb6a8279fc9776ae3413917a5f')
+            'b66242378c139dcb19efe6d421d6b77ee60534fb6a8279fc9776ae3413917a5f'
+            'd6f52ddcc52306f818e4f875332b99157131454daf0ab6eb940fdd7aace31423')
 
 prepare() {
   cd "wgpu-native-${_commit}"
