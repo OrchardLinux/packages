@@ -1,7 +1,8 @@
 # Orchard: Labwc with the tablet patches in ../patches (touch input fixes, the
 # bottom-edge swipe, session transitions (and the boot splash held until the
 # shell has drawn), the overview, facts for the
-# on-screen keyboard), in the place of
+# on-screen keyboard, idle output buffers released during direct scan-out
+# when configured), in the place of
 # Arch's labwc. The name is Arch's and [orchard] is listed first, so
 # `pacman -S labwc` and `pacman -Syu` take this one; the epoch puts it above
 # whatever Arch build a tablet already has.
@@ -19,7 +20,7 @@ pkgname=labwc
 _commit=97f28877a343e062f3178d201f0248cd9c2610cf
 epoch=1
 pkgver=0.20.2
-pkgrel=16
+pkgrel=17
 pkgdesc='stacking wayland compositor with look and feel from openbox, with OrchardLinux tablet patches'
 url="https://github.com/labwc/labwc"
 arch=('aarch64' 'armv7h')
@@ -72,6 +73,7 @@ _patches=(
   0012-startup-picture.patch
   0013-bottom-swipe-overview.patch
   0014-overview-home.patch
+  0015-release-buffers-on-scanout.patch
 )
 source=("labwc-${_commit}.tar.gz::https://codeload.github.com/labwc/labwc/tar.gz/${_commit}"
         "${_patches[@]}")
@@ -89,7 +91,8 @@ sha256sums=('022676dbcbf6b6206b97d7bac8a339c8a0203e3e99693107c15b5a6183e4b0ea'
             '9fa24e24cd27558826344fa4a0b091b8def183d9d4e6975062a9b73d97487a0a'
             '25320a75f762fafe91dc441198e61b34cc28e247438b9b68f90dffaf93ba4528'
             '74df92f56f9b19ea2b920574e5ffc15ef226e4c69e12ba0a3cf8ce41adf3dc2b'
-            '5bdbbff279498db65ffe86d33793de634723dd80da79fa2c6ed75330325e08cb')
+            '5bdbbff279498db65ffe86d33793de634723dd80da79fa2c6ed75330325e08cb'
+            '275b42f43ba884e9a00a76ef7f4c01ac86a3349baf2c79f9c2b0563fb95debf7')
 
 prepare() {
   local patch
