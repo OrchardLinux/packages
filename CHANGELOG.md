@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### yay 13.1.0-1
+
+- yay, the AUR helper upstream Omarchy installs, is in [orchard] for every
+  board, ARMv7 included, and follows yay's releases. With [orchard] listed
+  first, 64-bit tablets take it from here too.
+
 ### iOS: the source for jailbreak package managers
 
 - iPhones and iPads that are jailbroken already get a source for Cydia,

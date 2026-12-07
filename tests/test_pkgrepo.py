@@ -44,6 +44,13 @@ class Recipes(unittest.TestCase):
         self.assertEqual(pkgrepo.recipe('omacalc')['arch'], ['armv7h'])
         self.assertEqual(pkgrepo.recipe('labwc')['arch'], ['aarch64', 'armv7h'])
 
+    def test_yay_is_on_every_board_and_follows_its_releases(self):
+        # One rule for every board: upstream Omarchy publishes yay for 64-bit only.
+        self.assertEqual(pkgrepo.recipe('yay')['arch'], ['aarch64', 'armv7h'])
+        source = pkgrepo.pin('yay')
+        self.assertEqual((source['repository'], source['track']), ('Jguer/yay', 'releases'))
+        self.assertEqual(pkgrepo.recipe('yay')['pkgver'], pkgrepo.release_pkgver(source['tag']))
+
     def test_the_kernel_packages_exist_for_both_bases(self):
         for platform, arch, alpine in (('apple-16k', 'aarch64', 'aarch64'), ('apple-4k', 'aarch64', 'aarch64'),
                                        ('apple-armv7', 'armv7h', 'armv7')):

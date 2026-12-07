@@ -1,0 +1,40 @@
+# yay, the AUR helper Omarchy's menu runs (Install > AUR, Install > Browser and
+# the others that build from the AUR), for every board alike. It is in no
+# Arch Linux ARM repository; upstream Omarchy publishes it for x86_64 and
+# aarch64 only, so [orchard], listed first, carries it for both of ours.
+# The recipe is the AUR's (Maintainer: Jguer), building the pinned commit's
+# archive. tools/pkgrepo bump writes _commit, pkgver, pkgrel and the archive's
+# checksum when yay tags a release (see ../source.json).
+
+pkgname=yay
+_commit=0938a75e98e63648ebf6e22ece6b4a30ec11a907
+pkgver=13.1.0
+pkgrel=1
+pkgdesc="Yet another yogurt. Pacman wrapper and AUR helper written in go."
+arch=('aarch64' 'armv7h')
+url='https://github.com/Jguer/yay'
+options=(!lto)
+license=('GPL-3.0-or-later')
+depends=('pacman>6.1' 'git')
+optdepends=('sudo: privilege elevation'
+            'doas: privilege elevation')
+makedepends=('go>=1.26')
+source=("yay-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('d72e2cbf65247ce16018ce46cb3e56e036e0f0003ee494bbbafe08f56e00cbaf')
+
+build() {
+  export GOPATH="${srcdir}/gopath"
+  export CGO_CPPFLAGS="${CPPFLAGS}"
+  export CGO_CFLAGS="${CFLAGS}"
+  export CGO_CXXFLAGS="${CXXFLAGS}"
+  export CGO_LDFLAGS="${LDFLAGS}"
+  export CGO_ENABLED=1
+
+  cd "yay-${_commit}"
+  make VERSION="${pkgver}" DESTDIR="${pkgdir}" PREFIX=/usr build
+}
+
+package() {
+  cd "yay-${_commit}"
+  make VERSION="${pkgver}" DESTDIR="${pkgdir}" PREFIX=/usr install
+}
