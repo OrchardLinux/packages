@@ -1,0 +1,234 @@
+# Maintainer: Jan Alexander Steffens (heftig) <heftig@archlinux.org>
+# ALARM: Kevin Mihelich <kevin@archlinuxarm.org>
+#  - build v7 with vfpv3, neon is broken
+#
+# Orchard: Arch Linux ARM's wpewebkit for armv7h with ../patches, in the place
+# of ALARM's wpewebkit. Since WebKit 2.54 (04f3239284c0) the IDL bindings
+# generator's Hasher.pm needs a Perl with 64-bit integers; armv7h's Perl has
+# 32-bit ones, so every key of the generated static-property hash tables gets
+# the same hash, and page JavaScript in every armv7h WPE browser (Omaweb) finds
+# none of the window's lazy globals: setTimeout, location, fetch, every
+# interface constructor read as undefined. The patch falls back to the same
+# hash in arbitrary precision there; the generated sources are byte-identical
+# to a 64-bit Perl's. aarch64's Perl is 64-bit and ALARM's build is right
+# there, so this recipe is armv7h only. Drop it when a WebKit release has the
+# fix. The name is ALARM's and [orchard] is listed first, so pacman takes this
+# one; the epoch puts it above whatever ALARM build a tablet already has.
+#
+# Based on Arch's recipe (extra/wpewebkit 2.54.4-1, packaging commit
+# 360091f7294dbdf7d244d14656c1d2a241367a07) with ALARM's armv7 changes
+# (archlinuxarm/PKGBUILDs extra/wpewebkit, commit
+# 45e46525aa0861cbaa6a60ce44d05171e7fa4f47): GCC and GNU ld instead of Clang
+# and lld, no -fcf-protection=none, vfpv3 instead of NEON. The same options,
+# dependencies and files, with these differences:
+#  - one package: the documentation (Arch's wpewebkit-docs) is built as Arch
+#    builds it but not packaged, as tablets don't install it;
+#  - the source is pinned by its checksum (source.json), without the signature;
+#  - prepare() checks that the patched generator hashes as a 64-bit Perl does;
+#  - the link of libWPEWebKit, a 32-bit process, uses -Wl,--no-keep-memory
+#    (output unchanged), which WebKit itself sets only for Debug builds;
+#  - check() scans the built library's largest hash table (../tests).
+
+pkgname=wpewebkit
+epoch=1
+pkgver=2.54.4
+pkgrel=1
+pkgdesc="Embeddable web content engine, with OrchardLinux's 32-bit Perl fix"
+url="https://wpewebkit.org"
+arch=('armv7h')
+license=(
+  # :sort ui /\v^\s*['"]?/
+  'AFL-2.0 OR GPL-2.0-or-later'
+  Apache-2.0
+  'Apache-2.0 WITH LLVM-exception'
+  BSD-2-Clause
+  BSD-2-Clause-Views
+  BSD-3-Clause
+  BSD-Source-Code
+  BSL-1.0
+  bzip2-1.0.6
+  GPL-2.0-only
+  'GPL-3.0-only WITH Autoconf-exception-3.0'
+  'GPL-3.0-or-later WITH Bison-exception-2.2'
+  ICU
+  ISC
+  LGPL-2.1-only
+  LGPL-2.1-or-later
+  MIT
+  MPL-1.1
+  MPL-2.0
+  NCSA
+  'NCSA OR MIT'
+  OFL-1.1
+  SunPro
+  Unicode-TOU
+)
+# No debug information and no LTO, as ALARM builds it: both would push the
+# 32-bit link of libWPEWebKit past its 4 GiB address space.
+options=('!lto' '!debug')
+depends=(
+  at-spi2-core
+  atk
+  bubblewrap
+  cairo
+  enchant
+  expat
+  fontconfig
+  freetype2
+  glib2
+  glibc
+  gst-plugins-bad-libs
+  gst-plugins-base-libs
+  gstreamer
+  harfbuzz
+  harfbuzz-icu
+  hyphen
+  icu
+  lcms2
+  libatomic
+  libavif
+  libdrm
+  libepoxy
+  libgcc
+  libgcrypt
+  libinput
+  libjpeg-turbo
+  libjxl
+  libpng
+  libseccomp
+  libsoup3
+  libstdc++
+  libsystemd
+  libtasn1
+  libwebp
+  libxkbcommon
+  libxml2
+  libxslt
+  mesa
+  openjpeg2
+  sqlite
+  ttf-font
+  wayland
+  woff2
+  xdg-dbus-proxy
+  zlib
+)
+makedepends=(
+  clang
+  cmake
+  gi-docgen
+  glib2-devel
+  gobject-introspection
+  gperf
+  gst-plugins-bad
+  lld
+  ninja
+  python
+  ruby
+  ruby-stdlib
+  systemd
+  unifdef
+  wayland-protocols
+)
+optdepends=(
+  'geoclue: Geolocation support'
+  'gst-libav: nonfree media decoding'
+  'gst-plugins-bad: media decoding'
+  'gst-plugins-good: media decoding'
+)
+provides=(libWPEWebKit-2.0.so)
+source=(
+  $url/releases/wpewebkit-$pkgver.tar.xz
+  0001-bindings-Hasher.pm-32-bit-Perl.patch
+)
+sha256sums=('1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7'
+            '2c97d776ca89c7e77daf9f72f51bfcaf5aceda9dbd3e8a56381ea9073cad5060')
+
+prepare() {
+  cd wpewebkit-$pkgver
+  patch --batch --fuzz=0 -p1 -i "$srcdir/0001-bindings-Hasher.pm-32-bit-Perl.patch"
+
+  # The generator's hashes on this Perl must be a 64-bit Perl's (computed there,
+  # with the unpatched Hasher.pm's native path): short, 4..16-byte and >48-byte
+  # keys. On armv7h's Perl without the patch every key hashes alike.
+  perl -I Source/WebCore/bindings/scripts -MConfig -MHasher -e '
+    my %want = (setTimeout => 0x00c702, location => 0x759d42, HTMLElement => 0xd9b292,
+                "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuv" => 0xb97559);
+    my $bad = 0;
+    for my $key (sort keys %want) {
+      my $got = Hasher::GenerateHashValue($key);
+      $bad++ if $got != $want{$key};
+      printf "Hasher.pm: perl ivsize %d, %s = 0x%06x (64-bit Perl: 0x%06x)\n",
+        $Config{ivsize}, length($key) > 16 ? length($key) . "-byte key" : $key, $got, $want{$key};
+    }
+    die "Hasher.pm: the bindings generator does not hash as a 64-bit Perl does\n" if $bad;
+    print "Hasher.pm: hashes match a 64-bit Perl\n";'
+}
+
+build() {
+  local cmake_options=(
+    -D CMAKE_BUILD_TYPE=Release
+    -D CMAKE_INSTALL_LIBDIR=lib
+    -D CMAKE_INSTALL_LIBEXECDIR=lib
+    -D CMAKE_INSTALL_PREFIX=/usr
+    -D CMAKE_SKIP_RPATH=ON
+    -D ENABLE_DOCUMENTATION=ON
+    -D ENABLE_MINIBROWSER=ON
+    -D ENABLE_SPEECH_SYNTHESIS=OFF
+    -D ENABLE_WPE_LEGACY_API=OFF
+    -D ENABLE_WPE_PLATFORM=ON
+    -D PORT=WPE
+    -D USE_FLITE=OFF
+    -D USE_LIBBACKTRACE=OFF
+  )
+
+  # Upstream prefers Clang
+  # https://gitlab.archlinux.org/archlinux/packaging/packages/webkitgtk-6.0/-/issues/4
+  #export CC=clang CXX=clang++
+  #LDFLAGS+=" -fuse-ld=lld"
+
+  # Skia uses malloc_usable_size
+  CFLAGS="${CFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
+  CXXFLAGS="${CXXFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
+
+  # JITted code crashes when CET is used
+  #CFLAGS+=' -fcf-protection=none'
+  #CXXFLAGS+=' -fcf-protection=none'
+
+  [[ $CARCH == "armv7h" ]] && CFLAGS=`echo $CFLAGS | sed -e 's/neon/vfpv3/'` && CXXFLAGS="$CFLAGS"
+
+  # Orchard: GNU ld keeps less in memory while linking libWPEWebKit, a 32-bit
+  # process (WebKit's cmake does this for Debug builds only).
+  LDFLAGS+=" -Wl,--no-keep-memory"
+
+  cmake -S wpewebkit-$pkgver -B build -G Ninja "${cmake_options[@]}"
+  cmake --build build
+}
+
+check() {
+  # The largest generated hash table (the window's, 2048 slots) uses hundreds of
+  # its primary slots with short chains; built with the 32-bit hash, about 100
+  # and one chain of hundreds (../tests/webkit-hashtable-scan.py).
+  local library
+  library=$(find build/lib -name 'libWPEWebKit-2.0.so.*' -type f)
+  [[ -n $library ]]
+  python3 "$startdir/webkit-hashtable-scan.py" $library
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+
+  # Orchard: Arch's wpewebkit-docs, not packaged here.
+  rm -r "$pkgdir"/usr/share/doc
+
+  cd wpewebkit-$pkgver
+  find Source -name 'COPYING*' -or -name 'LICENSE*' -print0 | sort -z |
+    while IFS= read -d $'\0' -r _f; do
+      echo "### $_f ###"
+      cat "$_f"
+      echo
+    done |
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+# vim:set sw=2 sts=-1 et:

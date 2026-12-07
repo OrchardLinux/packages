@@ -75,10 +75,11 @@ BASES = {'arch': {'recipe': 'arch/PKGBUILD', 'arches': ('aarch64', 'armv7h')},
 ARCHES = BASES['arch']['arches']
 REPOSITORY = os.environ.get('GITHUB_REPOSITORY', 'OrchardLinux/packages')
 # Packages whose compile is long enough for a compiler cache to pay.
-CCACHE = {'mesa'}
+CCACHE = {'mesa', 'wpewebkit'}
 # Minutes a build job may take: Qt's base compiles for hours on the 4-core runners.
+# GitHub stops a hosted job at 360.
 TIMEOUT = 90
-TIMEOUTS = {}
+TIMEOUTS = {'wpewebkit': 360}
 ORCHARD = 'OrchardLinux/orchard'
 # The published pacman repositories: every package is [orchard]'s, the -dev twins [orchard-edge]'s.
 EDGE = 'orchard-edge'

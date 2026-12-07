@@ -36,13 +36,15 @@ class Recipes(unittest.TestCase):
         pkgrepo.check()
 
     def test_versions_carry_the_epoch_of_the_arch_packages_they_replace(self):
-        for name in ('mesa', 'labwc', 'wlroots0.20', 'libqmi'):
+        for name in ('mesa', 'labwc', 'wlroots0.20', 'libqmi', 'wpewebkit'):
             self.assertTrue(pkgrepo.recipe(name)['version'].startswith('1:'), name)
 
     def test_architectures(self):
         self.assertEqual(pkgrepo.recipe('mesa')['arch'], ['aarch64', 'armv7h'])
         self.assertEqual(pkgrepo.recipe('omacalc')['arch'], ['armv7h'])
         self.assertEqual(pkgrepo.recipe('labwc')['arch'], ['aarch64', 'armv7h'])
+        # aarch64's Perl has 64-bit integers: Arch Linux ARM's WebKit is right there.
+        self.assertEqual(pkgrepo.recipe('wpewebkit')['arch'], ['armv7h'])
 
     def test_yay_is_on_every_board_and_follows_its_releases(self):
         # One rule for every board: upstream Omarchy publishes yay for 64-bit only.
@@ -185,6 +187,12 @@ class Plan(unittest.TestCase):
         timeouts = {b['package']: b['timeout'] for b in builds}
         self.assertEqual(timeouts['labwc'], 90)
         self.assertEqual(timeouts['mesa'], 300)
+        # WebKit gets all GitHub gives a hosted job, and a compiler cache.
+        self.assertEqual(timeouts['wpewebkit'], 360)
+        caches = {b['package']: b['ccache'] for b in builds}
+        self.assertFalse(caches['labwc'])
+        self.assertTrue(caches['mesa'])
+        self.assertTrue(caches['wpewebkit'])
 
     def test_a_package_without_a_recipe_is_dropped_from_the_index(self):
         published = self.everything()
