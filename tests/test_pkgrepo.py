@@ -50,6 +50,11 @@ class Recipes(unittest.TestCase):
         source = pkgrepo.pin('yay')
         self.assertEqual((source['repository'], source['track']), ('Jguer/yay', 'releases'))
         self.assertEqual(pkgrepo.recipe('yay')['pkgver'], pkgrepo.release_pkgver(source['tag']))
+        # Omarchy A installs gum (Arch's) and yay on every board, as upstream Omarchy does.
+        omarchy_a = (ROOT / 'packages/omarchy-a/arch/PKGBUILD').read_text()
+        common = omarchy_a[omarchy_a.index('depends=('):omarchy_a.index('depends_aarch64=')]
+        for name in ('gum', 'yay'):
+            self.assertRegex(common, rf'(?m)^  {name}$', name)
 
     def test_the_kernel_packages_exist_for_both_bases(self):
         for platform, arch, alpine in (('apple-16k', 'aarch64', 'aarch64'), ('apple-4k', 'aarch64', 'aarch64'),

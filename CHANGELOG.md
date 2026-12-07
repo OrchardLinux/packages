@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omarchy-a 0.4.10-6
+
+- gum and yay are installed with Omarchy A on every tablet, ARMv7 included,
+  as upstream Omarchy installs them: the menu's AUR entries (Install > AUR,
+  Install > Browser > Brave and others) and the entries that ask in the
+  terminal work on every board. yay is [orchard]'s on every board.
+
 ### yay 13.1.0-1
 
 - yay, the AUR helper upstream Omarchy installs, is in [orchard] for every
