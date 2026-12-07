@@ -1,0 +1,251 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 12:35:00 +0100
+Subject: [PATCH] scene: opt-in subsurface scan-out, opaque flipped subsurface culling, and subsurface debug
+
+Add two default-off environment switches in types/scene/wlr_scene.c with
+no header or ABI changes, and extend WLR_SCENE_DEBUG_SCANOUT=1:
+
+1. WLR_SCENE_SUBSURFACE_SCANOUT=1: when render_list has more than one
+   entry, allow direct scan-out of list_data[0] if it is a full-output
+   DMA-BUF wl_subsurface and every entry behind it belongs to the same
+   root wl_surface (e.g. Firefox NativeLayerWayland's 1x1 dummy root
+   buffer or background content swapchain behind a fullscreen canvas).
+2. WLR_SCENE_OPAQUE_FLIPPED_SUBSURFACE=1: in scene_node_opaque_region(),
+   treat an opacity-1 DMA-BUF wl_subsurface with
+   WL_OUTPUT_TRANSFORM_FLIPPED_180 (Firefox's ORIGIN_BOTTOM_LEFT WebGL
+   SharedSurface_DMABUF, which allocates ARGB8888 without an opaque
+   region even for {alpha: false} canvases) as opaque over its full
+   bounds so underlying content layers are culled and blending is
+   disabled.
+3. WLR_SCENE_DEBUG_SCANOUT=1: print up to 8 entries on G1_LIST_LEN and
+   include sub=<0|1> and root=<ptr>.
+
+Assisted-by: LLM
+---
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -14,6 +14,7 @@
+ #include <wlr/types/wlr_linux_dmabuf_v1.h>
+ #include <wlr/types/wlr_presentation_time.h>
+ #include <wlr/types/wlr_scene.h>
++#include <wlr/types/wlr_subcompositor.h>
+ #include <wlr/util/log.h>
+ #include <wlr/util/region.h>
+ #include <wlr/util/transform.h>
+@@ -53,6 +54,8 @@
+ 
+ static bool scene_debug_scanout;
+ static bool scene_scanout_transform_feedback;
++static bool scene_subsurface_scanout;
++static bool scene_opaque_flipped_subsurface;
+ 
+ static struct {
+ 	enum scene_scanout_reason reason;
+@@ -251,6 +254,8 @@
+ 	scene->highlight_transparent_region = env_parse_bool("WLR_SCENE_HIGHLIGHT_TRANSPARENT_REGION");
+ 	scene_debug_scanout = env_parse_bool("WLR_SCENE_DEBUG_SCANOUT");
+ 	scene_scanout_transform_feedback = env_parse_bool("WLR_SCENE_SCANOUT_TRANSFORM_FEEDBACK");
++	scene_subsurface_scanout = env_parse_bool("WLR_SCENE_SUBSURFACE_SCANOUT");
++	scene_opaque_flipped_subsurface = env_parse_bool("WLR_SCENE_OPAQUE_FLIPPED_SUBSURFACE");
+ 
+ 	return scene;
+ }
+@@ -307,6 +312,41 @@
+ 	wlr_scene_node_coords(node, &x, &y);
+ 
+ 	return _scene_nodes_in_box(node, box, iterator, user_data, x, y);
++}
++
++static bool scene_buffer_is_dmabuf(struct wlr_scene_buffer *sb,
++		struct wlr_dmabuf_attributes *dma_out) {
++	struct wlr_dmabuf_attributes dma = {0};
++	struct wlr_buffer *wb = sb->buffer;
++	if (!wb) {
++		return false;
++	}
++	struct wlr_client_buffer *cb = wlr_client_buffer_get(wb);
++	if (cb && cb->source && cb->source->n_locks > 0) {
++		wb = cb->source;
++	}
++	if (!wlr_buffer_get_dmabuf(wb, &dma)) {
++		return false;
++	}
++	if (dma_out) {
++		*dma_out = dma;
++	}
++	return true;
++}
++
++static bool scene_buffer_is_opaque_flipped_subsurface(
++		struct wlr_scene_buffer *scene_buffer) {
++	if (!scene_opaque_flipped_subsurface ||
++			scene_buffer->transform != WL_OUTPUT_TRANSFORM_FLIPPED_180) {
++		return false;
++	}
++	struct wlr_scene_surface *scene_surface =
++		wlr_scene_surface_try_from_buffer(scene_buffer);
++	if (!scene_surface ||
++			!wlr_subsurface_try_from_wlr_surface(scene_surface->surface)) {
++		return false;
++	}
++	return scene_buffer_is_dmabuf(scene_buffer, NULL);
+ }
+ 
+ static void scene_node_opaque_region(struct wlr_scene_node *node, int x, int y,
+@@ -330,7 +370,8 @@
+ 			return;
+ 		}
+ 
+-		if (!scene_buffer->buffer_is_opaque) {
++		if (!scene_buffer->buffer_is_opaque &&
++				!scene_buffer_is_opaque_flipped_subsurface(scene_buffer)) {
+ 			pixman_region32_copy(opaque, &scene_buffer->opaque_region);
+ 			pixman_region32_intersect_rect(opaque, opaque, 0, 0, width, height);
+ 			pixman_region32_translate(opaque, x, y);
+@@ -2123,7 +2164,7 @@
+ 	}
+ 
+ 	enum wl_output_transform buf_tr = WL_OUTPUT_TRANSFORM_NORMAL;
+-	if (list_len == 1 && list_data[0].node->type == WLR_SCENE_NODE_BUFFER) {
++	if (list_len >= 1 && list_data[0].node->type == WLR_SCENE_NODE_BUFFER) {
+ 		struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(list_data[0].node);
+ 		buf_tr = sb->transform;
+ 	}
+@@ -2149,7 +2190,7 @@
+ 			out_name, scene_scanout_reason_name(reason), list_len,
+ 			render_data->transform, render_data->logical.width,
+ 			render_data->logical.height);
+-		int limit = list_len < 4 ? list_len : 4;
++		int limit = list_len < 8 ? list_len : 8;
+ 		for (int i = 0; i < limit; i++) {
+ 			struct wlr_scene_node *n = list_data[i].node;
+ 			int nw = 0, nh = 0;
+@@ -2157,17 +2198,15 @@
+ 			if (n->type == WLR_SCENE_NODE_BUFFER) {
+ 				struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(n);
+ 				struct wlr_dmabuf_attributes dma = {0};
+-				struct wlr_buffer *wb = sb->buffer;
+-				struct wlr_client_buffer *cb = wb ? wlr_client_buffer_get(wb) : NULL;
+-				if (cb && cb->source && cb->source->n_locks > 0) {
+-					wb = cb->source;
+-				}
+-				bool is_dma = wb && wlr_buffer_get_dmabuf(wb, &dma);
++				bool is_dma = scene_buffer_is_dmabuf(sb, &dma);
++				struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(sb);
++				bool is_sub = ss && wlr_subsurface_try_from_wlr_surface(ss->surface) != NULL;
++				struct wlr_surface *root = ss ? wlr_surface_get_root_surface(ss->surface) : NULL;
+ 				wlr_log(WLR_INFO,
+-					"[scanout]   entry[%d] BUFFER pos=(%d,%d) size=%dx%d buf=%dx%d tr=%d opaque=%d dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64,
++					"[scanout]   entry[%d] BUFFER pos=(%d,%d) size=%dx%d buf=%dx%d tr=%d opaque=%d sub=%d root=%p dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64,
+ 					i, list_data[i].x, list_data[i].y, nw, nh,
+ 					sb->buffer_width, sb->buffer_height, sb->transform,
+-					sb->buffer_is_opaque, is_dma,
++					sb->buffer_is_opaque, is_sub, (void *)root, is_dma,
+ 					is_dma ? dma.format : 0, is_dma ? dma.modifier : 0);
+ 			} else {
+ 				wlr_log(WLR_INFO, "[scanout]   entry[%d] type=%d pos=(%d,%d) size=%dx%d",
+@@ -2177,20 +2216,17 @@
+ 		return;
+ 	}
+ 
+-	if (list_len == 1 && list_data[0].node->type == WLR_SCENE_NODE_BUFFER) {
++	if (list_len >= 1 && list_data[0].node->type == WLR_SCENE_NODE_BUFFER) {
+ 		struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(list_data[0].node);
+ 		struct wlr_dmabuf_attributes dma = {0};
+-		struct wlr_buffer *wb = sb->buffer;
+-		struct wlr_client_buffer *cb = wb ? wlr_client_buffer_get(wb) : NULL;
+-		if (cb && cb->source && cb->source->n_locks > 0) {
+-			wb = cb->source;
+-		}
+-		bool is_dma = wb && wlr_buffer_get_dmabuf(wb, &dma);
++		bool is_dma = scene_buffer_is_dmabuf(sb, &dma);
++		struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(sb);
++		bool is_sub = ss && wlr_subsurface_try_from_wlr_surface(ss->surface) != NULL;
+ 		if (reason == SCANOUT_REASON_TEST_STATE && failed_state != NULL) {
+ 			wlr_log(WLR_INFO,
+-				"[scanout] %s: %s buf=%dx%d dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64" stride=%u src=(%.0f,%.0f,%.0f,%.0f) dst=(%d,%d,%d,%d)",
++				"[scanout] %s: %s buf=%dx%d list_len=%d sub=%d dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64" stride=%u src=(%.0f,%.0f,%.0f,%.0f) dst=(%d,%d,%d,%d)",
+ 				out_name, scene_scanout_reason_name(reason),
+-				sb->buffer_width, sb->buffer_height, is_dma,
++				sb->buffer_width, sb->buffer_height, list_len, is_sub, is_dma,
+ 				is_dma ? dma.format : 0, is_dma ? dma.modifier : 0,
+ 				is_dma ? dma.stride[0] : 0,
+ 				failed_state->buffer_src_box.x, failed_state->buffer_src_box.y,
+@@ -2200,10 +2236,10 @@
+ 			return;
+ 		}
+ 		wlr_log(WLR_INFO,
+-			"[scanout] %s: %s buf=%dx%d tr=%d out_tr=%d dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64" stride=%u",
++			"[scanout] %s: %s buf=%dx%d tr=%d out_tr=%d list_len=%d sub=%d dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64" stride=%u",
+ 			out_name, scene_scanout_reason_name(reason),
+ 			sb->buffer_width, sb->buffer_height, sb->transform, render_data->transform,
+-			is_dma, is_dma ? dma.format : 0, is_dma ? dma.modifier : 0,
++			list_len, is_sub, is_dma, is_dma ? dma.format : 0, is_dma ? dma.modifier : 0,
+ 			is_dma ? dma.stride[0] : 0);
+ 		return;
+ 	}
+@@ -2486,6 +2522,47 @@
+ 	return result;
+ }
+ 
++static bool scene_list_can_subsurface_scanout(int list_len,
++		const struct render_list_entry *list_data,
++		const struct render_data *data) {
++	if (!scene_subsurface_scanout || list_len <= 1) {
++		return false;
++	}
++	if (list_data[0].node->type != WLR_SCENE_NODE_BUFFER) {
++		return false;
++	}
++	struct wlr_scene_buffer *top_sb = wlr_scene_buffer_from_node(list_data[0].node);
++	if (top_sb->opacity != 1 || !scene_buffer_is_dmabuf(top_sb, NULL)) {
++		return false;
++	}
++	struct wlr_scene_surface *top_ss = wlr_scene_surface_try_from_buffer(top_sb);
++	if (!top_ss || !wlr_subsurface_try_from_wlr_surface(top_ss->surface)) {
++		return false;
++	}
++
++	int nw = 0, nh = 0;
++	scene_node_get_size(list_data[0].node, &nw, &nh);
++	if (list_data[0].x > data->logical.x ||
++			list_data[0].y > data->logical.y ||
++			list_data[0].x + nw < data->logical.x + data->logical.width ||
++			list_data[0].y + nh < data->logical.y + data->logical.height) {
++		return false;
++	}
++
++	struct wlr_surface *root = wlr_surface_get_root_surface(top_ss->surface);
++	for (int i = 1; i < list_len; i++) {
++		if (list_data[i].node->type != WLR_SCENE_NODE_BUFFER) {
++			return false;
++		}
++		struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(list_data[i].node);
++		struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(sb);
++		if (!ss || wlr_surface_get_root_surface(ss->surface) != root) {
++			return false;
++		}
++	}
++	return true;
++}
++
+ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options) {
+ 	struct wlr_scene_output_state_options default_options = {0};
+@@ -2625,11 +2702,12 @@
+ 		scanout_reason = SCANOUT_REASON_COLOR_TRANSFORM;
+ 	} else if (debug_damage == WLR_SCENE_DEBUG_DAMAGE_HIGHLIGHT) {
+ 		scanout_reason = SCANOUT_REASON_DEBUG_DAMAGE;
+-	} else if (list_len != 1) {
+-		scanout_reason = SCANOUT_REASON_LIST_LEN;
+-	} else {
++	} else if (list_len == 1 ||
++			scene_list_can_subsurface_scanout(list_len, list_data, &render_data)) {
+ 		scanout_result = scene_entry_try_direct_scanout(&list_data[0], state,
+ 			&render_data, &scanout_reason, &failed_state);
++	} else {
++		scanout_reason = SCANOUT_REASON_LIST_LEN;
+ 	}
+ 	scene_log_scanout_state(scene_output, scanout_reason, list_len, list_data,
+ 		&render_data, scanout_reason == SCANOUT_REASON_TEST_STATE ? &failed_state : NULL);
