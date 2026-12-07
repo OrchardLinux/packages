@@ -129,6 +129,27 @@ class IOSRepoTests(unittest.TestCase):
                                                          assets=['a_1_iphoneos-arm.deb', 'a_0_iphoneos-arm.deb', 'Packages', 'Release']))
         self.assertEqual(out.split(), ['a_0_iphoneos-arm.deb'])
 
+    def test_current_only_when_the_index_lists_exactly_the_pins(self):
+        arm, arm64 = hashlib.sha256(b'rootful').hexdigest(), hashlib.sha256(b'rootless').hexdigest()
+        self.write('resize-apfs', dict(PIN, tag='v0.6.0', version='0.6.0',
+                                       files={'iphoneos-arm': {'url': 'https://x/a', 'sha256': arm},
+                                              'iphoneos-arm64': {'url': 'https://x/b', 'sha256': arm64}}))
+        stanzas = [f'Package: p\nFilename: ./resize-apfs_0.6.0_iphoneos-arm.deb\nSize: 7\nSHA256: {arm}\n',
+                   f'Package: p\nFilename: ./resize-apfs_0.6.0_iphoneos-arm64.deb\nSize: 8\nSHA256: {arm64}\n']
+
+        def current(*extra):
+            with tempfile.TemporaryDirectory() as temporary:
+                packages = Path(temporary) / 'Packages'
+                packages.write_text('\n'.join(stanzas + list(extra)))
+                with self.assertRaises(SystemExit) as done:
+                    iosrepo.current(SimpleNamespace(packages=packages))
+                return done.exception.code == 0
+
+        self.assertTrue(current())
+        # A package no pin names any more, or another checksum: publish again.
+        self.assertFalse(current('Package: q\nFilename: ./old.deb\nSHA256: 00\n'))
+        stanzas[1] = stanzas[1].replace(arm64, arm)
+        self.assertFalse(current())
 
 if __name__ == '__main__':
     unittest.main()
