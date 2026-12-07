@@ -1,0 +1,1663 @@
+diff --git a/include/config/touch.h b/include/config/touch.h
+index 1a06374..8ac2818 100644
+--- a/include/config/touch.h
++++ b/include/config/touch.h
+@@ -11,14 +11,9 @@ struct touch_config_entry {
+ 	bool force_mouse_emulation;
+ 	char *bottom_swipe_command;
+ 	char *bottom_swipe_ignore_namespace;
+-	/* The swipe opens the overview, following the finger; going on past
+-	 * half the screen runs bottom_swipe_far_command instead. */
++	/* The swipe opens the overview, following the finger; going on, the
++	 * cards shrink on and letting go there is the home screen. */
+ 	bool bottom_swipe_overview;
+-	char *bottom_swipe_far_command;
+-	/* A socket (relative: in $XDG_RUNTIME_DIR) told how far the finger is
+-	 * past where the overview turns back, so the far command's surface can
+-	 * follow it: lines "p 0.42", then "end 1" or "end 0". */
+-	char *bottom_swipe_far_socket;
+ 
+ 	struct wl_list link;     /* struct rcxml.touch_configs */
+ };
+diff --git a/include/input/osk.h b/include/input/osk.h
+index 51d3410..4145082 100644
+--- a/include/input/osk.h
++++ b/include/input/osk.h
+@@ -36,6 +36,14 @@ bool osk_reporting(void);
+ 
+ void osk_report_field(struct seat *seat);
+ void osk_report_panel(struct text_input *text_input, bool show);
++/* The windows went to the home screen: no keyboard there. */
++void osk_report_home(void);
++/* The overview opened (the keyboard is drawn into a card) or closed. */
++void osk_report_overview(bool open);
++/* The window the keyboard was up in is in front again: up again. */
++void osk_report_restore(void);
++/* A press on a window's frame (title bar, border): not on a field. */
++void osk_report_frame(void);
+ void osk_report_press(struct seat *seat, struct wlr_surface *surface,
+ 	double lx, double ly, uint32_t time_msec);
+ void osk_report_release(double lx, double ly, uint32_t time_msec);
+diff --git a/include/labwc.h b/include/labwc.h
+index dcf2a43..c78df14 100644
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -174,6 +174,7 @@ struct server {
+ 	struct wl_event_source *sigterm_source;
+ 	struct wl_event_source *sigchld_source;
+ 	struct wl_event_source *sigusr2_source;
++	struct wl_event_source *sigusr1_source;
+ 
+ 	struct wlr_xdg_shell *xdg_shell;
+ 	struct wlr_layer_shell_v1 *layer_shell;
+diff --git a/include/layers.h b/include/layers.h
+index 8aaf23d..329286e 100644
+--- a/include/layers.h
++++ b/include/layers.h
+@@ -14,6 +14,9 @@ struct lab_layer_surface {
+ 	struct wlr_scene_layer_surface_v1 *scene_layer_surface;
+ 
+ 	bool mapped;
++	/* The on-screen keyboard sliding away: the strip it uncovers, filled */
++	struct wlr_scene_rect *slide_fill;
++	struct wlr_box shown_box; /* where it last was, whole, in layout coordinates */
+ 	/* true only inside handle_unmap() */
+ 	bool being_unmapped;
+ 
+@@ -43,6 +46,11 @@ void layers_init(void);
+ void layers_finish(void);
+ 
+ void layers_arrange(struct output *output);
++/* The on-screen keyboard's last picture and place (layout coordinates), for
++ * the overview's card of the window it went with; NULL if none. */
++struct wlr_scene_buffer *layers_keyboard_picture(struct wlr_box *box);
++/* The on-screen keyboard is up (shown, not put away). */
++bool layers_keyboard_is_up(void);
+ void layer_try_set_focus(struct seat *seat,
+ 	struct wlr_layer_surface_v1 *layer_surface);
+ 
+diff --git a/include/overview.h b/include/overview.h
+index 29619b3..d2ff245 100644
+--- a/include/overview.h
++++ b/include/overview.h
+@@ -66,5 +66,15 @@ void overview_gesture_end(void);
+ void overview_gesture_end_closed(void);
+ /* Ends a gesture by opening the overview, animated from where it is. */
+ void overview_gesture_open(void);
++/* Past the overview, on to the home screen: the cards shrink on (0 to 1)
++ * and go with the finger (dx, dy since it got there). */
++void overview_gesture_beyond(double amount, double dx, double dy);
++/* Let go there: the cards go and the windows are minimised. */
++void overview_gesture_home(void);
++/* The Home button (labwc --home): the whole way at once. */
++void overview_home(void);
++/* A window came to the front: its keyboard back, if it was put away with it. */
++struct view;
++void overview_keyboard_front(struct view *view);
+ 
+ #endif /* LABWC_OVERVIEW_H */
+diff --git a/include/view.h b/include/view.h
+index 5d11465..7548fe5 100644
+--- a/include/view.h
++++ b/include/view.h
+@@ -580,6 +580,21 @@ void view_toggle_fullscreen(struct view *view);
+ void view_save_last_placement(struct view *view);
+ /* Restores and adjusts the view's position from the view->last_placement */
+ void view_adjust_for_layout_change(struct view *view);
++/*
++ * The on-screen keyboard's room (view.c, keyboard_room): shown on @output at
++ * @box, the window in front makes room for it; put away, that window takes
++ * the room back, unless view_keyboard_keep_room() said it goes with its
++ * window (another window chosen, or Home).
++ */
++void view_keyboard_shown(struct output *output, struct wlr_box box);
++/* True when a window takes the room back (it grows). */
++bool view_keyboard_hidden(void);
++void view_keyboard_keep_room(void);
++/* In front without its keyboard (it did not come back): the room goes. */
++void view_keyboard_release_room(struct view *view);
++/* Each frame: the cover over a room taken back goes once its window is there. */
++void view_keyboard_cover_tick(void);
++struct view *view_keyboard_room_view(void);
+ 
+ void view_move_to_edge(struct view *view, enum lab_edge direction, bool snap_to_windows);
+ void view_grow_to_edge(struct view *view, enum lab_edge direction);
+diff --git a/src/config/rcxml.c b/src/config/rcxml.c
+index 8e2d761..622f642 100644
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -678,10 +678,6 @@ fill_touch(xmlNode *node)
+ 			xstrdup_replace(touch_config->bottom_swipe_ignore_namespace, content);
+ 		} else if (!strcasecmp(key, "bottomSwipeOverview")) {
+ 			set_bool(content, &touch_config->bottom_swipe_overview);
+-		} else if (!strcasecmp(key, "bottomSwipeFarCommand")) {
+-			xstrdup_replace(touch_config->bottom_swipe_far_command, content);
+-		} else if (!strcasecmp(key, "bottomSwipeFarSocket")) {
+-			xstrdup_replace(touch_config->bottom_swipe_far_socket, content);
+ 		} else {
+ 			wlr_log(WLR_ERROR, "Unexpected data in touch parser: %s=\"%s\"",
+ 				key, content);
+@@ -2142,8 +2138,6 @@ rcxml_finish(void)
+ 		zfree(touch_config->output_name);
+ 		zfree(touch_config->bottom_swipe_command);
+ 		zfree(touch_config->bottom_swipe_ignore_namespace);
+-		zfree(touch_config->bottom_swipe_far_command);
+-		zfree(touch_config->bottom_swipe_far_socket);
+ 		zfree(touch_config);
+ 	}
+ 
+diff --git a/src/input/cursor.c b/src/input/cursor.c
+index 3ac19ec..9eb3562 100644
+--- a/src/input/cursor.c
++++ b/src/input/cursor.c
+@@ -1176,6 +1176,11 @@ cursor_process_button_press(struct seat *seat, uint32_t button, uint32_t time_ms
+ 		return false;
+ 	}
+ 	struct cursor_context ctx = get_cursor_context();
++	if (ctx.view && ctx.type != LAB_NODE_CLIENT) {
++		/* On a window's frame (moving or resizing it): told before it is
++		 * focused, so its field coming back opens no keyboard. */
++		osk_report_frame();
++	}
+ 
+ 	/* Used on next button release to check if it can close menu or select menu item */
+ 	press_msec = time_msec;
+diff --git a/src/input/osk.c b/src/input/osk.c
+index 93f54b2..580caaf 100644
+--- a/src/input/osk.c
++++ b/src/input/osk.c
+@@ -119,6 +119,30 @@ osk_report_panel(struct text_input *text_input, bool show)
+ 	}
+ }
+ 
++void
++osk_report_home(void)
++{
++	report("home");
++}
++
++void
++osk_report_frame(void)
++{
++	report("frame");
++}
++
++void
++osk_report_restore(void)
++{
++	report("restore");
++}
++
++void
++osk_report_overview(bool open)
++{
++	report(open ? "overview 1" : "overview 0");
++}
++
+ void
+ osk_report_press(struct seat *seat, struct wlr_surface *surface,
+ 		double lx, double ly, uint32_t time_msec)
+diff --git a/src/input/touch.c b/src/input/touch.c
+index 9562848..226a280 100644
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -6,8 +6,6 @@
+ #include <fcntl.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+-#include <sys/socket.h>
+-#include <sys/un.h>
+ #include <unistd.h>
+ #include <wayland-util.h>
+ #include <wlr/types/wlr_cursor.h>
+@@ -72,8 +70,8 @@ static struct {
+ 
+ /*
+  * One finger up from the bottom edge, once the swipe is claimed: the
+- * overview follows it. Past half the screen the overview gives way again
+- * and letting go runs the far command (the session's launcher).
++ * overview follows it. Going on, the cards shrink on towards the home
++ * screen, and letting go there takes them away: the home screen.
+  */
+ static struct {
+ 	bool active;
+@@ -81,41 +79,41 @@ static struct {
+ 	double start_y;   /* where the finger began, in layout coordinates */
+ 	double height;    /* the output's */
+ 	double travel;    /* how far up it is now */
+-	char *far_command;
+-	char *far_socket; /* its path, or NULL */
+-	int fd;           /* connected to far_socket, or -1 */
+-	double sent;      /* the last progress sent, -1 before any */
++	/* Past EDGE_RECEDE the cards follow the finger: where it crossed. */
++	bool past;
++	double past_x, past_y;
+ 	bool fast;        /* a fast drag: nothing shows until it ends or slows */
+ 	uint32_t start_time; /* when the finger came down */
+ 	double velocity;  /* upward, in px per ms, smoothed */
+ 	double last_travel;
+ 	uint32_t last_time; /* 0 before the first motion */
+-} edge = { .fd = -1 };
++} edge;
+ 
+ /* Here the overview is open (its own gestures take 0.3 of the height). */
+ #define EDGE_OPEN 0.18
+ #define EDGE_PACE (0.3 / EDGE_OPEN)
+-/* Up to here it holds open; from here the far surface comes in. */
+-#define EDGE_RECEDE 0.22
+-/* Here the overview has gone back entirely and the far surface is in. */
+-#define EDGE_GONE 0.36
+-/* From here, halfway between, letting go is the far command's. */
+-#define EDGE_FAR ((EDGE_RECEDE + EDGE_GONE) / 2)
++/* Up to here it holds open; from here the cards shrink on. */
++#define EDGE_RECEDE 0.32
++/* Here they have shrunk as far as they go. */
++#define EDGE_GONE 0.62
++/* From here, as the cards start to shrink on, letting go is the home screen. */
++#define EDGE_FAR EDGE_RECEDE
++/* A flick needs less: from here it goes home. */
++#define EDGE_FAR_FAST 0.29
+ /*
+- * Every drag starts as a fast one: the overview and the far surface stay out
+- * of it, and only where it ends counts. Once it has gone on for EDGE_LOOK_MS
++ * Every drag starts as a fast one: the overview stays out of it, and only where it ends counts. Once it has gone on for EDGE_LOOK_MS
+  * and is slower than EDGE_SLOW (px per ms), it is a slow one, which shows the
+  * way as it goes and can be dragged back. A flick never gets there.
+  */
+ #define EDGE_LOOK_MS 90
+ #define EDGE_SLOW 0.6
+ 
+-/* Where a drag that ends here goes: 2 the far command, 1 the overview, 0
++/* Where a drag that ends here goes: 2 the home screen, 1 the overview, 0
+  * nowhere. A fast drag needs to have gone half the overview's way. */
+ static int
+ edge_end_target(double travel, bool fast)
+ {
+-	if (travel >= edge.height * EDGE_FAR) {
++	if (travel >= edge.height * (fast ? EDGE_FAR_FAST : EDGE_FAR)) {
+ 		return 2;
+ 	}
+ 	return !fast || travel >= edge.height * EDGE_OPEN / 2 ? 1 : 0;
+@@ -124,17 +122,10 @@ edge_end_target(double travel, bool fast)
+ static double
+ edge_overview_travel(double travel)
+ {
+-	double recede = edge.height * EDGE_RECEDE;
+-	/* With a surface following the finger (edge.fd), the overview holds
+-	 * still under it rather than growing its windows back. */
+-	if (travel <= recede || !edge.far_command || edge.fd >= 0) {
+-		return travel * EDGE_PACE;
+-	}
+-	/* Going on, the overview goes back, three times as fast. */
+-	return fmax(0, recede - (travel - recede) * 3) * EDGE_PACE;
++	return travel * EDGE_PACE;
+ }
+ 
+-/* How far the far command's surface is in, 0 to 1. */
++/* How far the cards have shrunk on past the overview, 0 to 1. */
+ static double
+ edge_far_progress(double travel)
+ {
+@@ -142,51 +133,6 @@ edge_far_progress(double travel)
+ 	return fmin(1, fmax(0, (travel - from) / (to - from)));
+ }
+ 
+-static void
+-edge_send(const char *line)
+-{
+-	if (edge.fd < 0 && edge.far_socket) {
+-		struct sockaddr_un addr = { .sun_family = AF_UNIX };
+-		const char *dir = edge.far_socket[0] == '/' ? "" : getenv("XDG_RUNTIME_DIR");
+-		if (!dir || snprintf(addr.sun_path, sizeof(addr.sun_path), "%s%s%s", dir,
+-				*dir ? "/" : "", edge.far_socket) >= (int)sizeof(addr.sun_path)) {
+-			return;
+-		}
+-		int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+-		if (fd < 0) {
+-			return;
+-		}
+-		if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 && errno != EINPROGRESS) {
+-			close(fd);
+-			/* Nobody listening: the far command alone, on letting go. */
+-			zfree(edge.far_socket);
+-			return;
+-		}
+-		edge.fd = fd;
+-	}
+-	if (edge.fd >= 0) {
+-		/* A line the shell is too slow for is dropped; the next replaces it. */
+-		ssize_t n = send(edge.fd, line, strlen(line), MSG_NOSIGNAL | MSG_DONTWAIT);
+-		(void)n;
+-	}
+-}
+-
+-static void
+-edge_follow(double travel)
+-{
+-	double p = edge_far_progress(travel);
+-	if (edge.sent < 0 && p <= 0) {
+-		return;
+-	}
+-	if (fabs(p - edge.sent) < 0.005) {
+-		return;
+-	}
+-	char line[32];
+-	snprintf(line, sizeof(line), "p %.3f\n", p);
+-	edge_send(line);
+-	edge.sent = p;
+-}
+-
+ static void
+ edge_stop(bool released)
+ {
+@@ -195,35 +141,9 @@ edge_stop(bool released)
+ 	}
+ 	edge.active = false;
+ 	int target = released ? edge_end_target(edge.travel, edge.fast) : 0;
+-	bool far = target == 2 && edge.far_command;
+-	if (far && edge.sent < 0) {
+-		/* A fast drag: the follower opens the launcher at once, which
+-		 * starting the far command would only do after a while. */
+-		edge_send("p 0.010\n");
+-		if (edge.fd >= 0) {
+-			edge.sent = 0.01;
+-		}
+-	}
+-	bool followed = edge.fd >= 0 && edge.sent >= 0;
+-	if (edge.sent >= 0) {
+-		edge_send(far ? "end 1\n" : "end 0\n");
+-	}
+-	if (edge.fd >= 0) {
+-		close(edge.fd);
+-		edge.fd = -1;
+-	}
+-	if (far) {
+-		if (followed) {
+-			/* Under the launcher already: gone at once, no windows
+-			 * growing back behind it. */
+-			overview_abort();
+-		} else {
+-			overview_gesture_end_closed();
+-		}
+-		/* Without a follower, the far command opens it. */
+-		if (!followed) {
+-			spawn_async_no_shell(edge.far_command);
+-		}
++	if (target == 2) {
++		/* Far enough: on to the home screen, a flick as much as a drag. */
++		overview_gesture_home();
+ 	} else if (released && edge.fast && target == 1) {
+ 		/* A fast drag that ended where the overview is: it opens. */
+ 		overview_gesture_open();
+@@ -232,12 +152,10 @@ edge_stop(bool released)
+ 	} else {
+ 		overview_gesture_end_closed();
+ 	}
+-	zfree(edge.far_command);
+-	zfree(edge.far_socket);
+ }
+ 
+ static void
+-edge_motion(double ly, uint32_t time_msec)
++edge_motion(double lx, double ly, uint32_t time_msec)
+ {
+ 	edge.travel = edge.start_y - ly;
+ 	if (edge.last_time && time_msec != edge.last_time) {
+@@ -254,11 +172,18 @@ edge_motion(double ly, uint32_t time_msec)
+ 	if (edge.fast) {
+ 		return;
+ 	}
+-	/* First the follower, which decides whether the overview goes back. */
+-	if (edge.far_command) {
+-		edge_follow(edge.travel);
+-	}
+ 	overview_gesture_update(edge_overview_travel(edge.travel), time_msec);
++	/* Past the overview the cards go with the finger, up and sideways. */
++	bool past = edge.travel >= edge.height * EDGE_RECEDE;
++	if (past && !edge.past) {
++		edge.past_x = lx;
++		edge.past_y = ly;
++	}
++	edge.past = past;
++	/* Up only until they are as small as they go; sideways all the way. */
++	double rise = fmax(ly - edge.past_y, -edge.height * (EDGE_GONE - EDGE_RECEDE));
++	overview_gesture_beyond(edge_far_progress(edge.travel),
++		past ? lx - edge.past_x : 0, past ? rise : 0);
+ }
+ 
+ static struct wlr_surface *
+@@ -559,20 +484,13 @@ handle_bottom_swipe_motion(struct seat *seat, struct touch_point *point,
+ 			edge.touch_id = point->touch_id;
+ 			edge.start_y = point->swipe.y;
+ 			edge.height = box.height;
+-			edge.far_command = config->bottom_swipe_far_command
+-				&& *config->bottom_swipe_far_command
+-				? xstrdup(config->bottom_swipe_far_command) : NULL;
+-			edge.far_socket = edge.far_command && config->bottom_swipe_far_socket
+-				&& *config->bottom_swipe_far_socket
+-				? xstrdup(config->bottom_swipe_far_socket) : NULL;
+-			edge.fd = -1;
+-			edge.sent = -1;
+ 			uint32_t took = event->time_msec - point->swipe.time;
+ 			edge.velocity = (point->swipe.y - ly) / (took ? took : 1);
+ 			edge.fast = true;
++			edge.past = false;
+ 			edge.start_time = point->swipe.time;
+ 			edge.last_time = 0;
+-			edge_motion(ly, event->time_msec);
++			edge_motion(lx, ly, event->time_msec);
+ 		} else {
+ 			spawn_async_no_shell(config->bottom_swipe_command);
+ 		}
+@@ -607,7 +525,7 @@ handle_touch_motion(struct wl_listener *listener, void *data)
+ 			return;
+ 		}
+ 		if (edge.active && edge.touch_id == event->touch_id) {
+-			edge_motion(ly, event->time_msec);
++			edge_motion(lx, ly, event->time_msec);
+ 			return;
+ 		}
+ 		if (overview_finger.active && overview_finger.touch_id == event->touch_id) {
+diff --git a/src/layers.c b/src/layers.c
+index eaa93f2..9c31405 100644
+--- a/src/layers.c
++++ b/src/layers.c
+@@ -10,6 +10,7 @@
+ #include <assert.h>
+ #include <stdbool.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <strings.h>
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_fractional_scale_v1.h>
+@@ -23,6 +24,8 @@
+ #include "labwc.h"
+ #include "node.h"
+ #include "output.h"
++#include "theme.h"
++#include "view.h"
+ 
+ #define LAB_LAYERSHELL_VERSION 4
+ 
+@@ -41,6 +44,66 @@ apply_override(struct output *output, struct wlr_box *usable_area)
+ 	}
+ }
+ 
++/* wvkbd, the on-screen keyboard */
++static bool
++layer_is_keyboard(struct wlr_layer_surface_v1 *layer_surface)
++{
++	return layer_surface->namespace && !strncmp(layer_surface->namespace, "wvkbd", 5);
++}
++
++/*
++ * The keyboard's last picture, kept (locked) from its commits: the overview
++ * shows it under the window it went with, as it was left.
++ */
++static struct {
++	struct wlr_buffer *buffer;
++	struct wlr_box box;
++	struct wlr_scene_buffer *node; /* disabled: a source to copy from */
++} keyboard_picture;
++
++static void
++keyboard_picture_keep(struct wlr_buffer *buffer, struct wlr_box box)
++{
++	if (buffer != keyboard_picture.buffer) {
++		if (buffer) {
++			wlr_buffer_lock(buffer);
++		}
++		if (keyboard_picture.buffer) {
++			wlr_buffer_unlock(keyboard_picture.buffer);
++		}
++		keyboard_picture.buffer = buffer;
++	}
++	keyboard_picture.box = box;
++}
++
++static bool keyboard_up;
++
++bool
++layers_keyboard_is_up(void)
++{
++	return keyboard_up;
++}
++
++struct wlr_scene_buffer *
++layers_keyboard_picture(struct wlr_box *box)
++{
++	if (!keyboard_picture.buffer || wlr_box_empty(&keyboard_picture.box)) {
++		return NULL;
++	}
++	if (!keyboard_picture.node) {
++		keyboard_picture.node = wlr_scene_buffer_create(&server.scene->tree, NULL);
++		if (!keyboard_picture.node) {
++			return NULL;
++		}
++		wlr_scene_node_set_enabled(&keyboard_picture.node->node, false);
++	}
++	wlr_scene_buffer_set_buffer(keyboard_picture.node, keyboard_picture.buffer);
++	wlr_scene_buffer_set_dest_size(keyboard_picture.node,
++		keyboard_picture.box.width, keyboard_picture.box.height);
++	*box = keyboard_picture.box;
++	return keyboard_picture.node;
++}
++
+ static void
+ arrange_one_layer(const struct wlr_box *full_area, struct wlr_box *usable_area,
+ 		struct wlr_scene_tree *tree, bool exclusive)
+@@ -58,6 +121,13 @@ arrange_one_layer(const struct wlr_box *full_area, struct wlr_box *usable_area,
+ 		if (!!scene->layer_surface->current.exclusive_zone != exclusive) {
+ 			continue;
+ 		}
++		if (layer_is_keyboard(scene->layer_surface)) {
++			/* Placed as it asks, but its room is not everyone's: the
++			 * window it is up in makes it (view_keyboard_shown). */
++			struct wlr_box room = *usable_area;
++			wlr_scene_layer_surface_v1_configure(scene, full_area, &room);
++			continue;
++		}
+ 		wlr_scene_layer_surface_v1_configure(scene, full_area, usable_area);
+ 	}
+ }
+@@ -292,6 +362,49 @@ handle_surface_commit(struct wl_listener *listener, void *data)
+ 		layer_try_set_focus(seat, layer_surface);
+ 	}
+ out:
++	/*
++	 * wvkbd slides away by a negative bottom margin, keeping its exclusive
++	 * zone (the window above keeps its size until it is gone): the strip it
++	 * uncovers above it would show the background. Filled, in the theme's
++	 * colour, it goes down with the keyboard and with it.
++	 */
++	if (layer_surface->namespace && !strncmp(layer_surface->namespace, "wvkbd", 5)) {
++		int gap = -layer_surface->current.margin.bottom;
++		int width = layer_surface->surface->current.width;
++		/* Only under a window that made room for it: over a floating one
++		 * (no room) the keyboard lies on top, and what is under it shows. */
++		struct view *room = view_keyboard_room_view();
++		bool fill = room && !view_is_floating(room) && !room->minimized;
++		if (gap <= 0 && width > 0 && layer_surface->surface->current.height > 0) {
++			int lx, ly;
++			wlr_scene_node_coords(&layer->scene_layer_surface->tree->node, &lx, &ly);
++			struct wlr_box shown = { lx, ly, width,
++				layer_surface->surface->current.height };
++			if (layer_surface->surface->buffer) {
++				keyboard_picture_keep(&layer_surface->surface->buffer->base, shown);
++			}
++			keyboard_up = true;
++			if (!wlr_box_equal(&shown, &layer->shown_box)) {
++				layer->shown_box = shown;
++				/* Up (or moved): the window in front makes room for it. */
++				view_keyboard_shown(output, shown);
++			}
++		}
++		if (fill && gap > 0 && width > 0) {
++			if (!layer->slide_fill) {
++				layer->slide_fill = wlr_scene_rect_create(
++					layer->scene_layer_surface->tree, width, gap,
++					rc.theme->osd_bg_color);
++			}
++			if (layer->slide_fill) {
++				wlr_scene_rect_set_size(layer->slide_fill, width, gap);
++				wlr_scene_node_set_position(&layer->slide_fill->node, 0, -gap);
++				wlr_scene_node_set_enabled(&layer->slide_fill->node, true);
++			}
++		} else if (layer->slide_fill) {
++			wlr_scene_node_set_enabled(&layer->slide_fill->node, false);
++		}
++	}
+ 
+ 	if (committed || layer->mapped != layer_surface->surface->mapped) {
+ 		layer->mapped = layer_surface->surface->mapped;
+@@ -358,6 +471,15 @@ handle_unmap(struct wl_listener *listener, void *data)
+ 	struct wlr_layer_surface_v1 *layer_surface =
+ 		layer->scene_layer_surface->layer_surface;
+ 
++	if (layer_surface->output && layer_surface->namespace
++			&& !strncmp(layer_surface->namespace, "wvkbd", 5)) {
++		keyboard_up = false;
++		/* Put away: its window takes the room back (covered until it has
++		 * drawn itself taller, view.c). */
++		view_keyboard_hidden();
++		layer->shown_box = (struct wlr_box){0};
++	}
++
+ 	/*
+ 	 * If we send a configure event in unmap handler, the layer-shell
+ 	 * client sends ack_configure back and wlroots posts a
+diff --git a/src/main.c b/src/main.c
+index 8066179..054c0fa 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -37,6 +37,7 @@ static const struct option long_options[] = {
+ 	{"help", no_argument, NULL, 'h'},
+ 	{"merge-config", no_argument, NULL, 'm'},
+ 	{"overview", no_argument, NULL, 'O'},
++	{"home", no_argument, NULL, 'H'},
+ 	{"reconfigure", no_argument, NULL, 'r'},
+ 	{"startup", required_argument, NULL, 's'},
+ 	{"session", required_argument, NULL, 'S'},
+@@ -55,6 +56,7 @@ static const char labwc_usage[] =
+ "  -h, --help               Show help message and quit\n"
+ "  -m, --merge-config       Merge user config files/theme in all XDG Base Dirs\n"
+ "  -O, --overview           Open the overview of all windows, or close it\n"
++"  -H, --home               The Home button: through the overview to the home screen\n"
+ "  -r, --reconfigure        Reload the compositor configuration\n"
+ "  -s, --startup <command>  Run command on startup\n"
+ "  -S, --session <command>  Run command on startup and terminate on exit\n"
+@@ -184,7 +186,7 @@ main(int argc, char *argv[])
+ 	int c;
+ 	while (1) {
+ 		int index = 0;
+-		c = getopt_long(argc, argv, "c:C:dehmOrs:S:t:vV", long_options, &index);
++		c = getopt_long(argc, argv, "c:C:dehHmOrs:S:t:vV", long_options, &index);
+ 		if (c == -1) {
+ 			break;
+ 		}
+@@ -207,6 +209,9 @@ main(int argc, char *argv[])
+ 		case 'O':
+ 			send_signal_to_labwc_pid(SIGUSR2);
+ 			exit(0);
++		case 'H':
++			send_signal_to_labwc_pid(SIGUSR1);
++			exit(0);
+ 		case 'r':
+ 			send_signal_to_labwc_pid(SIGHUP);
+ 			exit(0);
+diff --git a/src/output.c b/src/output.c
+index 379033f..f9101bc 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -961,6 +961,7 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 	pending->tearing_page_flip = output_get_tearing_allowance(output);
+ 	rotation_tick(output);
+ 	overview_tick(output);
++	view_keyboard_cover_tick();
+ 
+ 	startup_tick(output);
+ 
+diff --git a/src/overview.c b/src/overview.c
+index 5029a85..bf46d57 100644
+--- a/src/overview.c
++++ b/src/overview.c
+@@ -3,6 +3,7 @@
+ #include <assert.h>
+ #include <cairo.h>
+ #include <math.h>
++#include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
+ #include <wlr/render/allocator.h>
+@@ -10,7 +11,9 @@
+ #include <wlr/render/swapchain.h>
+ #include <wlr/types/wlr_buffer.h>
+ #include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_layer_shell_v1.h>
+ #include <wlr/types/wlr_output_layout.h>
++#include <wlr/types/wlr_seat.h>
+ #include <wlr/types/wlr_scene.h>
+ #include <wlr/util/log.h>
+ #include <xkbcommon/xkbcommon-keysyms.h>
+@@ -23,6 +26,9 @@
+ #include "config/rcxml.h"
+ #include "desktop-entry.h"
+ #include "labwc.h"
++#include "input/osk.h"
++#include "layers.h"
++#include "node.h"
+ #include "output.h"
+ #include "overview-math.h"
+ #include "scaled-buffer/scaled-font-buffer.h"
+@@ -147,6 +153,29 @@ static struct {
+ 	struct overview_grid grid;
+ 
+ 	double progress, target; /* 0: the desktop, 1: the overview */
++	/*
++	 * Past the overview, on the way to the home screen: 0 at the overview,
++	 * 1 where the cards have shrunk as far as they go. A swipe going on
++	 * drives it; letting go there (or Home) runs it out (homing), and the
++	 * cards fade as they go (fade), then the windows are minimised.
++	 */
++	double beyond, fade;
++	double beyond_x, beyond_y; /* the finger's way since then: the cards go with it */
++	double beyond_y_to;        /* homing: up on from there */
++	bool homing;
++	bool at_home;              /* opened over the home screen: no window shown */
++	/*
++	 * The on-screen keyboard (wvkbd's layer), when it is up: hidden while
++	 * the overview is open, and drawn into the card of the window it types
++	 * into (osk_owner), as part of it, so that card is the whole screen as
++	 * the window was seen, and nothing changes size as the keyboard goes.
++	 */
++	struct wlr_scene_node *osk;
++	struct wlr_surface *osk_surface; /* its surface, told when to draw while hidden */
++	struct wlr_scene_buffer *osk_picture; /* its last picture, when it went with its window */
++	struct wlr_box osk_box;
++	struct view *osk_owner;
++	bool osk_back;             /* closing into its owner: it stays up */
+ 	double scroll, scroll_target, scroll_max;
+ 	double last_tick;
+ 
+@@ -462,6 +491,16 @@ view_extents(struct view *view)
+ 	if (box.width <= 0 || box.height <= 0) {
+ 		box = view->current;
+ 	}
++	if (view == ov.osk_owner && (ov.osk || ov.osk_picture)) {
++		/* With the keyboard it types into, as it is seen. */
++		struct wlr_box k = ov.osk_box;
++		int x1 = MAX(box.x + box.width, k.x + k.width);
++		int y1 = MAX(box.y + box.height, k.y + k.height);
++		box.x = MIN(box.x, k.x);
++		box.y = MIN(box.y, k.y);
++		box.width = x1 - box.x;
++		box.height = y1 - box.y;
++	}
+ 	return box;
+ }
+ 
+@@ -476,6 +515,17 @@ view_sources(struct view *view, struct source *sources)
+ 	wl_list_for_each(child, &view->scene_tree->children, link) {
+ 		collect_sources(view, child, x + child->x, y + child->y, sources, &count);
+ 	}
++	int kx = ov.osk_box.x - box.x, ky = ov.osk_box.y - box.y;
++	if (view == ov.osk_owner && ov.osk) {
++		/* Its keyboard, below it; its own node is hidden: start below. */
++		wl_list_for_each(child, &wlr_scene_tree_from_node(ov.osk)->children, link) {
++			collect_sources(view, child, kx + child->x, ky + child->y, sources, &count);
++		}
++	} else if (view == ov.osk_owner && ov.osk_picture && count < MAX_MIRRORS) {
++		/* Gone with it: its last picture, where it was. */
++		sources[count++] = (struct source){ .buffer = ov.osk_picture,
++			.content = ov.osk_picture->buffer, .x = kx, .y = ky };
++	}
+ 	return count;
+ }
+ 
+@@ -830,8 +880,9 @@ card_of(struct view *view, int *index)
+ }
+ 
+ /* Where the card's windows are on the desktop, and each one's share of it. */
+-static void
+-card_measure(struct card *card)
++/* Where the card's windows are, together. */
++static struct wlr_box
++card_extents(struct card *card)
+ {
+ 	struct wlr_box box = view_extents(card->parts[0].view);
+ 	for (int i = 1; i < card->nr_parts; i++) {
+@@ -843,6 +894,13 @@ card_measure(struct card *card)
+ 		box.width = x1 - box.x;
+ 		box.height = y1 - box.y;
+ 	}
++	return box;
++}
++
++static void
++card_measure(struct card *card)
++{
++	struct wlr_box box = card_extents(card);
+ 	card->from = box;
+ 	for (int i = 0; i < card->nr_parts; i++) {
+ 		struct part *part = &card->parts[i];
+@@ -1229,6 +1287,25 @@ card_apply(struct card *card)
+ 	int height = MAX(1, (int)lround(card->from.height + (card->sh - card->from.height) * e));
+ 	float alpha = travels ? 1.0f : (float)p;
+ 	float extras = ov.live ? (float)clamp((p - 0.4) / 0.6, 0, 1) : (float)p;
++	if (ov.beyond > 0 || ov.fade > 0) {
++		/* On to the home screen: with the finger, smaller about its
++		 * middle, then gone. */
++		double s = 1 - 0.55 * ov.beyond;
++		double cx = x + width / 2.0 + ov.beyond_x, cy = y + height / 2.0 + ov.beyond_y;
++		/* Several windows meet on their way up, in one stack: in the middle
++		 * of the screen, which goes with the finger, up only as far as one
++		 * window would (beyond_y stops there for all of them). */
++		double middle = ov.box.x + ov.box.width / 2.0 + ov.beyond_x;
++		double level = ov.area.y + ov.area.height / 2.0 + ov.beyond_y;
++		cx += (middle - cx) * ov.beyond;
++		cy += (level - cy) * ov.beyond;
++		width = MAX(1, (int)lround(width * s));
++		height = MAX(1, (int)lround(height * s));
++		x = cx - width / 2.0;
++		y = cy - height / 2.0;
++		alpha *= (float)(1 - ov.fade);
++		extras *= (float)(1 - ov.beyond);
++	}
+ 
+ 	wlr_scene_node_set_position(&card->tree->node, lround(x), lround(y));
+ 
+@@ -1311,13 +1388,20 @@ card_apply(struct card *card)
+ static void
+ apply(void)
+ {
+-	set_rect_color(ov.dim, (float[4]){ 0, 0, 0, 1 }, (float)(DIM * ov.progress));
++	/* The home screen comes out from under the dim as the cards go. */
++	set_rect_color(ov.dim, (float[4]){ 0, 0, 0, 1 },
++		(float)(DIM * ov.progress * (1 - ov.beyond)));
+ 	float extras = ov.live ? clamp((ov.progress - 0.4) / 0.6, 0, 1) : ov.progress;
++	extras *= (float)(1 - ov.beyond);
+ 	struct card *card;
+ 	wl_list_for_each(card, &ov.cards, link) {
+ 		card_apply(card);
+ 	}
+ 	if (ov.empty) {
++		/* In the middle of what the cards have (the keyboard's place too). */
++		wlr_scene_node_set_position(&ov.empty->scene_buffer->node,
++			ov.area.x + (ov.area.width - ov.empty->width) / 2,
++			ov.area.y + (ov.area.height - ov.empty->height) / 2);
+ 		wlr_scene_node_set_enabled(&ov.empty->scene_buffer->node,
+ 			wl_list_empty(&ov.cards));
+ 		wlr_scene_buffer_set_opacity(ov.empty->scene_buffer, extras);
+@@ -1348,6 +1432,8 @@ hide_desktop(bool hide)
+ #endif
+ }
+ 
++static void osk_release(void);
++
+ static void
+ destroy(void)
+ {
+@@ -1355,6 +1441,7 @@ destroy(void)
+ 		return;
+ 	}
+ 	struct output *output = ov.output;
++	osk_release();
+ 	/* Its tree goes with the overview's. */
+ 	card_menu.tree = NULL;
+ 	card_menu_close();
+@@ -1391,6 +1478,212 @@ select_card(struct card *card)
+ 	}
+ }
+ 
++/*
++ * The window the keyboard was up in when another one was chosen (or the
++ * home screen): coming to the front again, it has its keyboard back, as on
++ * a phone. Only compared, never followed: it may be gone by then.
++ */
++static struct view *osk_restore_view;
++
++/* The window with the keyboard's room asked for its keyboard back: if it
++ * does not come (the keyboard is off, a physical one is in use), the room
++ * goes, so no window is left short of a keyboard. */
++static struct view *osk_waiting_view;
++static struct wl_event_source *osk_wait_timer;
++
++static int
++handle_osk_wait(void *data)
++{
++	struct view *view = osk_waiting_view;
++	osk_waiting_view = NULL;
++	if (view && view == view_keyboard_room_view() && view == server.active_view) {
++		view_keyboard_release_room(view);
++	}
++	return 0;
++}
++
++void
++overview_keyboard_front(struct view *view)
++{
++	if (!view || view != view_keyboard_room_view() || layers_keyboard_is_up()) {
++		return;
++	}
++	if (view != osk_restore_view) {
++		/* Its room without a keyboard to come: whole again. */
++		view_keyboard_release_room(view);
++		return;
++	}
++	osk_restore_view = NULL;
++	osk_report_restore();
++	osk_waiting_view = view;
++	if (!osk_wait_timer) {
++		osk_wait_timer = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_osk_wait, NULL);
++	}
++	wl_event_source_timer_update(osk_wait_timer, 500);
++}
++
++/* The keyboard back, a while after the overview: by then the keyboard
++ * service has put it away if the window it typed into is not in front. */
++static struct {
++	struct wlr_scene_node *node;
++	struct wl_listener destroy;
++	struct wl_event_source *timer;
++} osk_return;
++
++static void
++osk_return_now(void)
++{
++	if (osk_return.node) {
++		wlr_scene_node_set_enabled(osk_return.node, true);
++		wl_list_remove(&osk_return.destroy.link);
++		osk_return.node = NULL;
++	}
++}
++
++static int
++handle_osk_return(void *data)
++{
++	osk_return_now();
++	return 0;
++}
++
++static void
++handle_osk_destroy(struct wl_listener *listener, void *data)
++{
++	wl_list_remove(&osk_return.destroy.link);
++	osk_return.node = NULL;
++}
++
++static void
++osk_give_back(struct wlr_scene_node *node, bool now)
++{
++	osk_return_now();
++	if (now) {
++		wlr_scene_node_set_enabled(node, true);
++		return;
++	}
++	osk_return.node = node;
++	osk_return.destroy.notify = handle_osk_destroy;
++	wl_signal_add(&node->events.destroy, &osk_return.destroy);
++	if (!osk_return.timer) {
++		osk_return.timer = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_osk_return, NULL);
++	}
++	wl_event_source_timer_update(osk_return.timer, 600);
++}
++
++/* What the cards have: what the shell leaves free, and while the keyboard
++ * is drawn into a card, its place too. */
++static struct wlr_box
++cards_area(struct output *output)
++{
++	struct wlr_box area = output_usable_area_in_layout_coords(output);
++	if (ov.osk || ov.osk_picture) {
++		struct wlr_box k = ov.osk_box;
++		int x1 = MAX(area.x + area.width, k.x + k.width);
++		int y1 = MAX(area.y + area.height, k.y + k.height);
++		area.x = MIN(area.x, k.x);
++		area.y = MIN(area.y, k.y);
++		area.width = x1 - area.x;
++		area.height = y1 - area.y;
++	}
++	return area;
++}
++
++/* The keyboard going while the overview is open: its card is the window's
++ * alone again (overview_tick measures it anew). */
++static struct wl_listener osk_live;
++
++static void
++handle_osk_live_destroy(struct wl_listener *listener, void *data)
++{
++	wl_list_remove(&osk_live.link);
++	ov.osk = NULL;
++	ov.osk_surface = NULL;
++	ov.osk_owner = NULL;
++}
++
++static void
++osk_release(void)
++{
++	if (ov.osk) {
++		wl_list_remove(&osk_live.link);
++		/* Going home it stays hidden until it is put away (osk_report_home). */
++		osk_give_back(ov.osk, !ov.homing && (ov.osk_back || !ov.osk_owner));
++		ov.osk = NULL;
++	}
++}
++
++/* wvkbd's layer, if it is up on @output: hidden now, and for the card of
++ * the window that has the keyboard focus. */
++/* Whether @view ends on the keyboard's top (maximized or tiled, it made room
++ * for it): a floating window elsewhere has it beside it, not part of it. */
++static bool
++osk_under(struct view *view)
++{
++	struct wlr_box ext = ssd_max_extents(view);
++	if (ext.width <= 0 || ext.height <= 0) {
++		ext = view->current;
++	}
++	return abs(ext.y + ext.height - ov.osk_box.y) <= 2
++		&& ext.x < ov.osk_box.x + ov.osk_box.width
++		&& ov.osk_box.x < ext.x + ext.width;
++}
++
++/*
++ * The keyboard into the card of the window that has its room (view.c,
++ * keyboard_room): up (wvkbd's layer on @output), hidden now and copied live;
++ * gone with that window, its last picture.
++ */
++static void
++osk_take(struct output *output)
++{
++	osk_return_now();
++	struct view *room = view_keyboard_room_view();
++	for (size_t i = 0; i < ARRAY_SIZE(output->layer_tree); ++i) {
++		struct wlr_scene_node *node;
++		wl_list_for_each(node, &output->layer_tree[i]->children, link) {
++			struct lab_layer_surface *layer = node_layer_surface_from_node(node);
++			const char *name = layer ? layer->layer_surface->namespace : NULL;
++			if (!layer || !layer->mapped || !node->enabled || !name
++					|| strncmp(name, "wvkbd", 5)) {
++				continue;
++			}
++			struct wlr_surface *surface = layer->layer_surface->surface;
++			int lx, ly;
++			wlr_scene_node_coords(node, &lx, &ly);
++			if (surface->current.width <= 0 || surface->current.height <= 0) {
++				continue;
++			}
++			ov.osk = node;
++			ov.osk_surface = surface;
++			ov.osk_box = (struct wlr_box){ lx, ly,
++				surface->current.width, surface->current.height };
++			osk_live.notify = handle_osk_live_destroy;
++			wl_signal_add(&node->events.destroy, &osk_live);
++			wlr_scene_node_set_enabled(node, false);
++			if (room && room->output == output && osk_under(room)) {
++				ov.osk_owner = room;
++			}
++			ov.area = cards_area(output);
++			return;
++		}
++	}
++	if (room && room->output == output) {
++		struct wlr_box box;
++		struct wlr_scene_buffer *picture = layers_keyboard_picture(&box);
++		if (picture) {
++			ov.osk_box = box;
++			if (osk_under(room)) {
++				ov.osk_picture = picture;
++				ov.osk_owner = room;
++				ov.area = cards_area(output);
++			}
++		}
++	}
++}
++
+ static bool
+ begin(struct output *output, bool keyboard, enum state state)
+ {
+@@ -1431,6 +1724,11 @@ begin(struct output *output, bool keyboard, enum state state)
+ 		ov.area.x + (ov.area.width - ov.empty->width) / 2,
+ 		ov.area.y + (ov.area.height - ov.empty->height) / 2);
+ 
++	/* Before the windows lose the focus: their fields going is the
++	 * overview's, not the person's. */
++	osk_report_overview(true);
++	osk_take(output);
++
+ 	/* Most recently used first; a snapped pair is one card. */
+ 	struct view *view;
+ 	for_each_overview_view(view) {
+@@ -1457,6 +1755,27 @@ begin(struct output *output, bool keyboard, enum state state)
+ 		}
+ 	}
+ 
++	ov.at_home = true;
++	struct card *shown;
++	wl_list_for_each(shown, &ov.cards, link) {
++		if (!shown->minimized) {
++			ov.at_home = false;
++			break;
++		}
++	}
++
++	if (ov.row) {
++		/* A phone's row, as an iPhone's: the most recent on the right. */
++		struct wl_list reversed;
++		wl_list_init(&reversed);
++		struct card *card, *tmp;
++		wl_list_for_each_safe(card, tmp, &ov.cards, link) {
++			wl_list_remove(&card->link);
++			wl_list_insert(&reversed, &card->link);
++		}
++		wl_list_insert_list(&ov.cards, &reversed);
++	}
++
+ 	if (ov.live) {
+ 		struct card *card;
+ 		wl_list_for_each(card, &ov.cards, link) {
+@@ -1467,8 +1786,10 @@ begin(struct output *output, bool keyboard, enum state state)
+ 	}
+ 	relayout(/*snap*/ true);
+ 
+-	/* As with Alt-Tab, start on the window before this one. */
+-	struct card *start = card_at_index(nr_cards() > 1 ? 1 : 0);
++	/* As with Alt-Tab, start on the window before this one; a phone's row
++	 * starts on the one it came from, the most recent, on the right. */
++	struct card *start = ov.row ? card_at_index(MAX(nr_cards() - 1, 0))
++		: card_at_index(nr_cards() > 1 ? 1 : 0);
+ 	if (keyboard || ov.row) {
+ 		select_card(start);
+ 		ov.scroll = ov.scroll_target;
+@@ -1501,6 +1822,9 @@ begin(struct output *output, bool keyboard, enum state state)
+ static void
+ announce_close(void)
+ {
++	/* Told before a window gets the focus back, so the keyboard service
++	 * knows a field coming back with it is not one the person chose. */
++	osk_report_overview(false);
+ 	if (rc.overview_close_command && *rc.overview_close_command) {
+ 		spawn_async_no_shell(rc.overview_close_command);
+ 	}
+@@ -1570,7 +1894,8 @@ bring_on_screen(struct view *view)
+ static void
+ finish(struct view *chosen)
+ {
+-	if (ov.state == CLOSED || ov.state == CLOSING) {
++	/* On the way to the home screen nothing turns it back. */
++	if (ov.state == CLOSED || ov.state == CLOSING || ov.homing) {
+ 		return;
+ 	}
+ 	announce_close();
+@@ -1579,6 +1904,17 @@ finish(struct view *chosen)
+ 	struct card *card = chosen ? card_of(chosen, &index) : NULL;
+ 	ov.press.down = false;
+ 	ov.gesture.pending = false;
++	/* Back into the window it typed into (or no choice: back as it was):
++	 * the keyboard is up again as the overview goes. */
++	ov.osk_back = !chosen || chosen == ov.osk_owner
++		|| (card && ov.osk_owner && card_of(ov.osk_owner, NULL) == card);
++	if (ov.osk && !ov.osk_back) {
++		/* Another window: the keyboard is its owner's; it goes first, so
++		 * the window chosen comes back whole, and returns with its owner. */
++		osk_restore_view = ov.osk_owner;
++		view_keyboard_keep_room();
++		osk_report_home();
++	}
+ 
+ 	seat_focus_override_end(&server.seat, /*restore_focus*/ !chosen);
+ 	if (chosen) {
+@@ -1619,6 +1955,47 @@ finish(struct view *chosen)
+ 	redraw();
+ }
+ 
++/* At the home screen: the windows go out of the way, minimised as from
++ * their own menu (an app's icon brings its window back), and the overview
++ * goes without growing them back. */
++static void
++leave_home(void)
++{
++	if (ov.osk) {
++		/* The keyboard goes with its window, which keeps its size. */
++		osk_restore_view = ov.osk_owner;
++		view_keyboard_keep_room();
++	}
++	struct card *card;
++	wl_list_for_each(card, &ov.cards, link) {
++		for (int i = 0; i < card->nr_parts; i++) {
++			struct view *view = card->parts[i].view;
++			if (view && !view->minimized) {
++				view_minimize(view, true);
++			}
++		}
++	}
++	if (overview_active()) {
++		seat_focus_override_end(&server.seat, /*restore_focus*/ false);
++	}
++	announce_close();
++	destroy();
++	osk_report_home();
++}
++
++static void
++start_homing(void)
++{
++	card_menu_close();
++	ov.press.down = false;
++	ov.gesture.pending = false;
++	ov.state = OPEN;
++	ov.homing = true;
++	ov.beyond_y_to = ov.beyond_y - ov.box.height * 0.2;
++	ov.last_tick = now();
++	redraw();
++}
++
+ void
+ overview_toggle(bool keyboard)
+ {
+@@ -1696,6 +2073,40 @@ overview_tick(struct output *output)
+ 		overview_abort();
+ 		return;
+ 	}
++	/* The keyboard, hidden, still draws (a press it had lit is let go as
++	 * the swipe takes the finger): told each frame, as if it were shown. */
++	if (ov.osk_surface) {
++		struct timespec frame;
++		clock_gettime(CLOCK_MONOTONIC, &frame);
++		wlr_surface_send_frame_done(ov.osk_surface, &frame);
++	}
++	/* The shell's space changed (the keyboard went as it opened): the
++	 * cards take their places in what is free now. */
++	bool changed = false;
++	struct wlr_box area = cards_area(output);
++	if (!wlr_box_equal(&area, &ov.area)) {
++		ov.area = area;
++		changed = true;
++	}
++	/* And its windows take their new size (taller once the keyboard is
++	 * gone): their cards take the new shape. */
++	if (ov.state != CLOSING && !ov.homing) {
++		struct card *each;
++		wl_list_for_each(each, &ov.cards, link) {
++			if (each->closing || each->minimized) {
++				continue;
++			}
++			struct wlr_box extents = card_extents(each);
++			if (extents.width > 0 && extents.height > 0
++					&& !wlr_box_equal(&extents, &each->from)) {
++				card_measure(each);
++				changed = true;
++			}
++		}
++	}
++	if (changed) {
++		relayout(/*snap*/ false);
++	}
+ 	double time = now();
+ 	double dt = clamp(time - ov.last_tick, 0, 0.1);
+ 	ov.last_tick = time;
+@@ -1713,6 +2124,27 @@ overview_tick(struct output *output)
+ 		moving = true;
+ 	}
+ 
++	if (ov.homing) {
++		ov.progress = approach(ov.progress, 1, dt, 22);
++		ov.beyond = approach(ov.beyond, 1, dt, 20);
++		ov.beyond_y = approach(ov.beyond_y, ov.beyond_y_to, dt, 18);
++		/* Gone once they are small: from a window (Home) they first shrink. */
++		if (ov.beyond > 0.5) {
++			ov.fade = approach(ov.fade, 1, dt, 18);
++		}
++		if (ov.beyond == 1 && ov.fade == 1) {
++			leave_home();
++			return;
++		}
++		moving = true;
++	} else if (ov.state != TRACKING && (ov.beyond > 0 || ov.beyond_x != 0 || ov.beyond_y != 0)) {
++		/* The overview after all: the cards grow back into their places. */
++		ov.beyond = approach(ov.beyond, 0, dt, 16);
++		ov.beyond_x = fabs(ov.beyond_x) < 0.5 ? 0 : approach(ov.beyond_x, 0, dt, 16);
++		ov.beyond_y = fabs(ov.beyond_y) < 0.5 ? 0 : approach(ov.beyond_y, 0, dt, 16);
++		moving = true;
++	}
++
+ 	if (ov.scroll != ov.scroll_target) {
+ 		ov.scroll = ov.live ? approach(ov.scroll, ov.scroll_target, dt, 16)
+ 			: ov.scroll_target;
+@@ -2177,7 +2609,8 @@ overview_release(uint32_t time_msec)
+ 		if (hit && hit == card) {
+ 			choose(hit, part);
+ 		} else if (!card) {
+-			finish(NULL);
++			/* Beside the windows: the home screen, as Home. */
++			start_homing();
+ 		}
+ 		return;
+ 	}
+@@ -2465,3 +2898,65 @@ overview_gesture_end(void)
+ 	}
+ 	redraw();
+ }
++
++/* A swipe going on past the overview: the cards shrink on, 0 to 1, and go
++ * with the finger (dx, dy since it got there). */
++void
++overview_gesture_beyond(double amount, double dx, double dy)
++{
++	if (ov.state != TRACKING || ov.homing || ov.at_home) {
++		return;
++	}
++	ov.beyond = clamp(amount, 0, 1);
++	ov.beyond_x = dx;
++	ov.beyond_y = dy;
++	redraw();
++}
++
++/* Let go far enough: on to the home screen. */
++void
++overview_gesture_home(void)
++{
++	if (ov.state != TRACKING && ov.state != OPEN && ov.state != OPENING) {
++		return;
++	}
++	if (ov.at_home) {
++		/* Already there: the swipe ends in the overview. */
++		overview_gesture_open();
++		return;
++	}
++	start_homing();
++}
++
++/* `labwc --home`: the Home button, the whole way at once. From the desktop
++ * the windows go into the overview and on to the home screen; with the
++ * overview open, on from there. */
++void
++overview_home(void)
++{
++	if (ov.homing) {
++		return;
++	}
++	if (ov.state == OPEN || ov.state == OPENING || ov.state == TRACKING) {
++		start_homing();
++		return;
++	}
++	/* Already there: no window in the way, nothing to show going. */
++	bool shown = false;
++	struct view *view;
++	for_each_overview_view(view) {
++		if (view_wanted(view) && !view->minimized) {
++			shown = true;
++			break;
++		}
++	}
++	if (!shown) {
++		return;
++	}
++	struct output *output = server.active_view && output_is_usable(server.active_view->output)
++		? server.active_view->output : output_nearest_to_cursor();
++	if (begin(output, false, OPENING)) {
++		/* One movement from the windows to the home screen. */
++		start_homing();
++	}
++}
+diff --git a/src/seat.c b/src/seat.c
+index dc5082f..b703a78 100644
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -28,6 +28,7 @@
+ #include "input/keyboard.h"
+ #include "input/key-state.h"
+ #include "labwc.h"
++#include "overview.h"
+ #include "output.h"
+ #include "session-lock.h"
+ #include "view.h"
+@@ -667,6 +668,7 @@ handle_focus_change(struct wl_listener *listener, void *data)
+ 			tablet_pad_enter_surface(seat, surface);
+ 		}
+ 		server.active_view = view;
++		overview_keyboard_front(view);
+ 	}
+ }
+ 
+diff --git a/src/server.c b/src/server.c
+index a9b63d8..18ed9fa 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -145,6 +145,14 @@ handle_sigusr2(int signal, void *data)
+ 	return 0;
+ }
+ 
++/* `labwc --home`: the Home button, the bottom swipe's whole way at once */
++static int
++handle_sigusr1(int signal, void *data)
++{
++	overview_home();
++	return 0;
++}
++
+ static int
+ handle_sigterm(int signal, void *data)
+ {
+@@ -514,6 +522,8 @@ server_init(void)
+ 		server.wl_event_loop, SIGCHLD, handle_sigchld, NULL);
+ 	server.sigusr2_source = wl_event_loop_add_signal(
+ 		server.wl_event_loop, SIGUSR2, handle_sigusr2, NULL);
++	server.sigusr1_source = wl_event_loop_add_signal(
++		server.wl_event_loop, SIGUSR1, handle_sigusr1, NULL);
+ 
+ 	/*
+ 	 * Prevent wayland clients that request the X11 clipboard but closing
+@@ -896,6 +906,7 @@ server_finish(void)
+ #endif
+ 	wl_event_source_remove(server.sighup_source);
+ 	wl_event_source_remove(server.sigusr2_source);
++	wl_event_source_remove(server.sigusr1_source);
+ 	wl_event_source_remove(server.sigint_source);
+ 	wl_event_source_remove(server.sigterm_source);
+ 	wl_event_source_remove(server.sigchld_source);
+diff --git a/src/view.c b/src/view.c
+index 9f62e4a..2edb4f5 100644
+--- a/src/view.c
++++ b/src/view.c
+@@ -19,7 +19,9 @@
+ #include "cycle.h"
+ #include "foreign-toplevel/foreign.h"
+ #include "input/keyboard.h"
++#include "common/macros.h"
+ #include "labwc.h"
++#include "layers.h"
+ #include "menu/menu.h"
+ #include "output.h"
+ #include "overview.h"
+@@ -398,11 +400,28 @@ view_offer_focus(struct view *view)
+  * They may be called repeatably during output layout changes.
+  */
+ 
++/*
++ * The on-screen keyboard's room: kept by the window it is up in, and only by
++ * that one. Switching windows changes no window's size: a window left with
++ * its keyboard up keeps the room (the keyboard comes back with it), every
++ * other one stays whole. Only showing or putting away the keyboard in the
++ * window in front gives or takes the room.
++ */
++static struct {
++	struct view *view;
++	int height;
++	bool keep; /* the keyboard is going with its window: the room stays */
++} keyboard_room;
++
+ struct wlr_box
+ view_get_edge_snap_box(struct view *view, struct output *output,
+ 		enum lab_edge edge)
+ {
+ 	struct wlr_box usable = output_usable_area_in_layout_coords(output);
++	/* The window the keyboard is in leaves room for it (view_keyboard_shown). */
++	if (view && view == keyboard_room.view) {
++		usable.height = MAX(usable.height - keyboard_room.height, 1);
++	}
+ 	int x1 = rc.gap;
+ 	int y1 = rc.gap;
+ 	int x2 = usable.width - rc.gap;
+@@ -813,6 +832,11 @@ view_minimize(struct view *view, bool minimized)
+ 			desktop_focus_view(view, /* raise */ true);
+ 		}
+ 	}
++	/* Back from minimized (in front again or not, as the focus had it):
++	 * its keyboard back, or its room gone (overview_keyboard_front). */
++	if (!minimized && view == server.active_view) {
++		overview_keyboard_front(view);
++	}
+ }
+ 
+ bool
+@@ -1266,6 +1290,10 @@ view_apply_maximized_geometry(struct view *view)
+ 	assert(output_is_usable(output));
+ 
+ 	struct wlr_box box = output_usable_area_in_layout_coords(output);
++	/* The window the keyboard is in leaves room for it (view_keyboard_shown). */
++	if (view == keyboard_room.view) {
++		box.height = MAX(box.height - keyboard_room.height, 1);
++	}
+ 
+ 	/*
+ 	 * If one axis (horizontal or vertical) is unmaximized, it
+@@ -1300,6 +1328,162 @@ view_apply_maximized_geometry(struct view *view)
+ 	view_move_resize(view, box);
+ }
+ 
++static void view_apply_special_geometry(struct view *view);
++
++/*
++ * The window in front taking the room back grows only once it has drawn
++ * itself taller: until then the room is covered, over every window, in the
++ * theme's colour, so nothing behind it shows. The cover goes on the frame
++ * the window has reached it (view_keyboard_cover_tick), or after a second.
++ */
++static struct {
++	struct wlr_scene_rect *rect;
++	struct wlr_box box;
++	struct view *view;
++	struct wl_event_source *timer;
++} room_cover;
++
++static void
++room_cover_remove(void)
++{
++	if (room_cover.rect) {
++		wlr_scene_node_destroy(&room_cover.rect->node);
++		room_cover.rect = NULL;
++	}
++	room_cover.view = NULL;
++}
++
++static int
++handle_room_cover_timer(void *data)
++{
++	room_cover_remove();
++	return 0;
++}
++
++static void
++room_cover_add(struct view *view, int height)
++{
++	room_cover_remove();
++	if (!view || view != server.active_view || view->minimized
++			|| !output_is_usable(view->output) || height <= 0) {
++		return;
++	}
++	struct wlr_box usable = output_usable_area_in_layout_coords(view->output);
++	struct wlr_box box = { usable.x, usable.y + usable.height - height,
++		usable.width, height };
++	room_cover.rect = wlr_scene_rect_create(&server.scene->tree,
++		box.width, box.height, rc.theme->osd_bg_color);
++	if (!room_cover.rect) {
++		return;
++	}
++	wlr_scene_node_set_position(&room_cover.rect->node, box.x, box.y);
++	wlr_scene_node_place_above(&room_cover.rect->node, &server.workspace_tree->node);
++	room_cover.box = box;
++	room_cover.view = view;
++	if (!room_cover.timer) {
++		room_cover.timer = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_room_cover_timer, NULL);
++	}
++	wl_event_source_timer_update(room_cover.timer, 1000);
++}
++
++void
++view_keyboard_cover_tick(void)
++{
++	struct view *view = room_cover.view;
++	if (!room_cover.rect) {
++		return;
++	}
++	if (!view || view->minimized || view != server.active_view) {
++		room_cover_remove();
++		return;
++	}
++	struct wlr_box ext = ssd_max_extents(view);
++	if (ext.width <= 0 || ext.height <= 0) {
++		ext = view->current;
++	}
++	if (ext.y + ext.height >= room_cover.box.y + room_cover.box.height - 1) {
++		room_cover_remove();
++	}
++}
++
++/* A window that is maximized or tiled is laid out anew; a floating one keeps
++ * its size and place (the keyboard goes over it). */
++static void
++keyboard_room_apply(struct view *view)
++{
++	if (view && !view_is_floating(view) && !view->fullscreen
++			&& output_is_usable(view->output)) {
++		view_apply_special_geometry(view);
++	}
++}
++
++void
++view_keyboard_shown(struct output *output, struct wlr_box box)
++{
++	struct wlr_box usable = output_usable_area_in_layout_coords(output);
++	int height = MAX(usable.y + usable.height - box.y, 0);
++	struct view *view = server.active_view;
++	if (!view || view->minimized || view->output != output) {
++		view = NULL;
++	}
++	if (view == keyboard_room.view && height == keyboard_room.height) {
++		keyboard_room.keep = false;
++		return;
++	}
++	struct view *before = keyboard_room.view;
++	keyboard_room.view = view;
++	keyboard_room.height = height;
++	keyboard_room.keep = false;
++	if (before && before != view) {
++		keyboard_room_apply(before);
++	}
++	keyboard_room_apply(view);
++}
++
++bool
++view_keyboard_hidden(void)
++{
++	if (keyboard_room.keep) {
++		/* Gone with its window (another one chosen, or Home): that window
++		 * keeps its size and has its keyboard back when it is in front. */
++		keyboard_room.keep = false;
++		return false;
++	}
++	struct view *before = keyboard_room.view;
++	keyboard_room.view = NULL;
++	if (before && !view_is_floating(before)) {
++		room_cover_add(before, keyboard_room.height);
++	}
++	keyboard_room_apply(before);
++	return before != NULL;
++}
++
++void
++view_keyboard_release_room(struct view *view)
++{
++	if (view && view == keyboard_room.view && !layers_keyboard_is_up()) {
++		keyboard_room.view = NULL;
++		keyboard_room.keep = false;
++		if (!view_is_floating(view)) {
++			room_cover_add(view, keyboard_room.height);
++		}
++		keyboard_room_apply(view);
++	}
++}
++
++void
++view_keyboard_keep_room(void)
++{
++	keyboard_room.keep = keyboard_room.view != NULL;
++}
++
++struct view *
++view_keyboard_room_view(void)
++{
++	return keyboard_room.view;
++}
++
+ static void
+ view_apply_special_geometry(struct view *view)
+ {
+@@ -2493,6 +2677,13 @@ void
+ view_destroy(struct view *view)
+ {
+ 	assert(view);
++	if (keyboard_room.view == view) {
++		keyboard_room.view = NULL;
++		keyboard_room.keep = false;
++	}
++	if (room_cover.view == view) {
++		room_cover_remove();
++	}
+ 
+ 	wl_signal_emit_mutable(&view->events.destroy, NULL);
+ 	snap_constraints_invalidate(view);

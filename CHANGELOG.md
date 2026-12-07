@@ -12,6 +12,24 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 0.20.2-14
+
+- A swipe up from the bottom goes on through the overview to the home
+  screen: swiped on, the windows keep shrinking, gather in one stack that
+  follows the finger, and let go there they fly away and are minimised,
+  leaving the home screen. The Home button plays the same movement in one
+  go (`labwc --home`); so does a tap beside the windows in the overview.
+  Swiped up on the home screen itself, the swipe ends in the overview.
+- On a phone the overview has the most recently used window on the right,
+  as on an iPhone, and opens on it.
+- The on-screen keyboard is part of the window it types into: only that
+  window makes room for it, and switching windows no longer resizes any
+  of them. The keyboard shows in its window's card in the overview, goes
+  away when another window is chosen or on the home screen, and comes back
+  with its window. Nothing behind a window shows through while the keyboard
+  slides away, and moving a window or bringing one back from the overview
+  no longer opens the keyboard.
+
 ## 2026-12-07
 
 ### omarchy-a 0.4.10-6
