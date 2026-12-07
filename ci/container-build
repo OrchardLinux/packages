@@ -21,8 +21,9 @@ shopt -u nullglob
 if (( ${#local_packages[@]} )); then
   mkdir /tmp/local
   cp "${local_packages[@]}" /tmp/local/
-  repo-add -q /tmp/local/local.db.tar.gz /tmp/local/*.pkg.tar.zst
-  sed -i "/^\[orchard\]/i [local]\nSigLevel = Optional TrustAll\nServer = file:///tmp/local\n" /etc/pacman.conf
+  # Not [local]: pacman reserves that name for the installed-package database.
+  repo-add -q /tmp/local/orchard-local.db.tar.gz /tmp/local/*.pkg.tar.zst
+  sed -i "/^\[orchard\]/i [orchard-local]\nSigLevel = Optional TrustAll\nServer = file:///tmp/local\n" /etc/pacman.conf
 fi
 pacman -Sy
 tools=(base-devel git)
