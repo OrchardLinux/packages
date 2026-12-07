@@ -1,0 +1,150 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 12:38:00 +0100
+Subject: [PATCH] Keep opaque black backdrop behind fullscreen windows when configured
+
+Add opt-in <core><fullscreenBackdrop>yes|no</fullscreenBackdrop></core>
+(default no, also overridable via LABWC_FULLSCREEN_BACKDROP=1 and live-
+reloadable via SIGHUP / labwc --reconfigure).
+
+Upstream labwc disables fullscreen_bg when view->current.width >=
+output_box.width && view->current.width >= output_box.height (which
+triggers for every full-output fullscreen window in landscape). When a
+fullscreen client uses non-opaque subsurfaces (such as Firefox's
+NativeLayerWayland without an opaque region), disabling fullscreen_bg
+exposes the desktop wallpaper behind the window in wlroots' scene
+graph, causing full-screen wallpaper overdraw and blocking subsurface
+scan-out. Keeping the opaque black backdrop enabled occludes layers
+underneath while wlroots' black-rect optimization elides the rect from
+the render list.
+
+Assisted-by: LLM
+---
+--- a/docs/labwc-config.5.scd
++++ b/docs/labwc-config.5.scd
+@@ -184,6 +184,7 @@
+   <releaseIdleBuffers>no</releaseIdleBuffers>
+   <maximizedScanout>no</maximizedScanout>
+   <latchReadyBuffers>no</latchReadyBuffers>
++  <fullscreenBackdrop>no</fullscreenBackdrop>
+   <promptCommand>[see details below]</promptCommand>
+   <errorCommand>[see details below]</errorCommand>
+ </core>
+@@ -319,6 +320,17 @@
+ 	compositor on an unfinished input buffer. May also be toggled via the
+ 	*LABWC_LATCH_READY_BUFFERS* environment variable, or reloaded live via
+ 	SIGHUP / `labwc --reconfigure` when set in `rc.xml`. Default is no.
++
++*<core><fullscreenBackdrop>* [yes|no]
++	Keep the opaque black backdrop rectangle enabled behind fullscreen
++	xdg-shell windows even when the window covers the full output size.
++	This prevents non-opaque fullscreen windows (such as Firefox using
++	Wayland native compositor subsurfaces without an opaque region) from
++	exposing desktop wallpaper behind them in wlroots' scene graph, while
++	still being elided from the render list by wlroots' black-rect rule.
++	May also be toggled via the *LABWC_FULLSCREEN_BACKDROP* environment
++	variable, or reloaded live via SIGHUP / `labwc --reconfigure`.
++	Default is no.
+ 
+ *<core><promptCommand>*
+ 	Set command to be invoked for an action prompt (*<action><prompt>*)
+--- a/docs/rc.xml.all
++++ b/docs/rc.xml.all
+@@ -22,6 +22,7 @@
+     <releaseIdleBuffers>no</releaseIdleBuffers>
+     <maximizedScanout>no</maximizedScanout>
+     <latchReadyBuffers>no</latchReadyBuffers>
++    <fullscreenBackdrop>no</fullscreenBackdrop>
+     <!--
+       # See labwc-config(5) for details
+       <promptCommand></promptCommand>
+--- a/include/config/rcxml.h
++++ b/include/config/rcxml.h
+@@ -91,6 +91,7 @@
+ 	bool release_idle_buffers;
+ 	bool maximized_scanout;
+ 	bool latch_ready_buffers;
++	bool fullscreen_backdrop;
+ 	bool startup_fade;
+ 	char *handover_dir;
+ 	bool startup_signal;
+--- a/include/labwc.h
++++ b/include/labwc.h
+@@ -335,6 +335,7 @@
+ void xdg_popup_create(struct view *view, struct wlr_xdg_popup *wlr_popup);
+ void xdg_shell_init(void);
+ void xdg_shell_finish(void);
++void xdg_fullscreen_backdrop_reconfigure(void);
+ 
+ /*
+  * desktop.c routines deal with a collection of views
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1185,6 +1185,8 @@
+ 		set_bool(content, &rc.maximized_scanout);
+ 	} else if (!strcasecmp(nodename, "latchReadyBuffers.core")) {
+ 		set_bool(content, &rc.latch_ready_buffers);
++	} else if (!strcasecmp(nodename, "fullscreenBackdrop.core")) {
++		set_bool(content, &rc.fullscreen_backdrop);
+ 	} else if (!strcasecmp(nodename, "live.overview")) {
+ 		rc.overview_live = !strcasecmp(content, "auto")
+ 			? LAB_STATE_UNSPECIFIED : parse_tristate(content);
+@@ -1583,6 +1585,7 @@
+ 	rc.release_idle_buffers = false;
+ 	rc.maximized_scanout = false;
+ 	rc.latch_ready_buffers = false;
++	rc.fullscreen_backdrop = false;
+ 	rc.overview_live = LAB_STATE_UNSPECIFIED;
+ 	rc.overview_swipe = false;
+ 
+@@ -2105,6 +2108,10 @@
+ 	if (env_latch_ready && *env_latch_ready) {
+ 		set_bool(env_latch_ready, &rc.latch_ready_buffers);
+ 	}
++	const char *env_fs_backdrop = getenv("LABWC_FULLSCREEN_BACKDROP");
++	if (env_fs_backdrop && *env_fs_backdrop) {
++		set_bool(env_fs_backdrop, &rc.fullscreen_backdrop);
++	}
+ 	post_processing();
+ 	validate();
+ }
+--- a/src/server.c
++++ b/src/server.c
+@@ -125,6 +125,7 @@
+ 	kde_server_decoration_update_default();
+ 	workspaces_reconfigure();
+ 	latch_reconfigure();
++	xdg_fullscreen_backdrop_reconfigure();
+ 
+ 	wl_event_loop_add_idle(server.wl_event_loop, nag_show_callback, NULL);
+ }
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -186,7 +186,8 @@
+ 		view->pending.x = view->current.x;
+ 		view->pending.y = view->current.y;
+ 
+-		if (view->current.width >= output_box.width
++		if (!rc.fullscreen_backdrop
++				&& view->current.width >= output_box.width
+ 				&& view->current.width >= output_box.height) {
+ 			disable_fullscreen_bg(view);
+ 			return;
+@@ -206,6 +207,17 @@
+ 	wlr_scene_rect_set_size(xdg_view->fullscreen_bg,
+ 		output_box.width, output_box.height);
+ 	wlr_scene_node_set_enabled(&xdg_view->fullscreen_bg->node, true);
++}
++
++void
++xdg_fullscreen_backdrop_reconfigure(void)
++{
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (view->type == LAB_XDG_SHELL_VIEW && view->mapped) {
++			center_fullscreen_if_needed(view);
++		}
++	}
+ }
+ 
+ /* TODO: reorder so this forward declaration isn't needed */
