@@ -25,7 +25,8 @@ built for both.
 | `libqmi` | yes | yes | Arch's libqmi that also opens modems whose firmware lacks CTL Get Version Info (the iPhone 6's baseband), so ModemManager can use them. Replaces Arch's `libqmi`. |
 | `libva-v4l2-request` | yes | - | VA-API on orchard's hardware video decoders. |
 | `omactivity` | yes | yes | The touch task manager, from [OrchardLinux/omactivity](https://github.com/OrchardLinux/omactivity). Follows its releases (the published pin is newer than v0.1.0; its next release moves it). |
-| `omacam` | yes | yes | Camera, the camera app (live picture of the device's cameras, photos to Pictures), from [OrchardLinux/camera](https://github.com/OrchardLinux/camera), which keeps the recipe and builds it from each commit. Follows its releases; nothing is published before its first. |
+| `omacam` | yes | yes | Camera, the camera app (live picture of the device's cameras, photos to Pictures), from [OrchardLinux/camera](https://github.com/OrchardLinux/camera), which keeps the recipe and builds it from each commit. Follows its releases. |
+| `omaweb` | yes | yes | Omaweb, the very light browser for the boards Firefox is too heavy for, from [OrchardLinux/omaweb](https://github.com/OrchardLinux/omaweb), which keeps the recipe and builds it from each commit. Follows its releases; nothing is published before its first. |
 | `folio-touch` | yes | yes | Files: Folio with touch mode, from the `touch-mode` branch of [OrchardLinux/folio](https://github.com/OrchardLinux/folio), pinned to a commit until the fork tags a release newer than 0.4.0 (`v0.4.1`; its tag `a0.2.0-1` is no version tag). Provides `folio` and conflicts with upstream Omarchy's. |
 | `omafox` | yes | yes | Firefox follows the Omarchy theme. |
 | `omacalc` | - | yes | Omarchy's calculator, which upstream Omarchy publishes for 64-bit only. |

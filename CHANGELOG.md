@@ -16,8 +16,46 @@ to `main` publishes every changed version at once, so when merging, rename
 
 - Camera, the camera app on Qt (the live picture of the device's cameras,
   a shutter that saves full-size photos to Pictures, front/back and 1×/2×),
-  is in [orchard] for every board. It follows Camera's releases: nothing is
-  published before its first one.
+  is in [orchard] for every board, from its first release, 0.1.0. It
+  follows Camera's releases.
+
+### omaweb 0.1.0-1
+
+- Omaweb, a very light browser for the low-spec devices, the boards where
+  Firefox is too heavy to be usable, is in [orchard] for every board, from
+  its first release, 0.1.0. It follows Omaweb's releases.
+
+### labwc 0.20.2-16
+
+- Without a GPU, swiping on into the zone where letting go goes home fades
+  the windows with the finger, so it shows beforehand that letting go goes
+  home; back below the zone they come back, and let go there they finish
+  fading with the overview's dimming. Still nothing moves or shrinks.
+
+### labwc 0.20.2-15
+
+- Without a GPU (the software desktop) the swipe up from the bottom still
+  goes on to the home screen: let go far up and the windows go at once,
+  without the shrinking animation the processor would have to draw. Home
+  and a tap beside the windows in the overview do the same.
+
+### labwc 0.20.2-14
+
+- A swipe up from the bottom goes on through the overview to the home
+  screen: swiped on, the windows keep shrinking, gather in one stack that
+  follows the finger, and let go there they fly away and are minimised,
+  leaving the home screen. The Home button plays the same movement in one
+  go (`labwc --home`); so does a tap beside the windows in the overview.
+  Swiped up on the home screen itself, the swipe ends in the overview.
+- On a phone the overview has the most recently used window on the right,
+  as on an iPhone, and opens on it.
+- The on-screen keyboard is part of the window it types into: only that
+  window makes room for it, and switching windows no longer resizes any
+  of them. The keyboard shows in its window's card in the overview, goes
+  away when another window is chosen or on the home screen, and comes back
+  with its window. Nothing behind a window shows through while the keyboard
+  slides away, and moving a window or bringing one back from the overview
+  no longer opens the keyboard.
 
 ## 2026-12-07
 
