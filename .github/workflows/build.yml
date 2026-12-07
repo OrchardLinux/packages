@@ -29,6 +29,7 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 -m unittest discover -s tests -v
+      - run: python3 tools/iosrepo check
       - id: plan
         env:
           PACKAGE: ${{ inputs.package }}
@@ -116,6 +117,24 @@ jobs:
           if [[ -n $(find artifacts \( -name '*.pkg.tar.*' -o -name '*.apk' \) -print -quit) || $DROPS == true ]]; then
             echo published=true >> "$GITHUB_OUTPUT"
           fi
+  publish-ios:
+    # The iOS repository (repo-ios): the packages the pins name and their index.
+    # Nothing to build; a push that changes no iOS pin publishes nothing.
+    if: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: publish-ios
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci/publish-ios
   verify:
     # A fresh system of each base takes every package from the published repository.
     needs: [plan, publish]

@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# Publish the iOS repository, the files of the GitHub release repo-ios, which
+# Cydia, Sileo and Zebra read as a source (README, "iOS"): every package the
+# pins name (tools/iosrepo wanted), checked against its pinned checksum, and
+# the index of them. Nothing is built: each source's release built its .deb.
+#
+#   ci/publish-ios
+#
+# Packages go up first and the index last; packages no pin names any more go
+# after the new index is up. A run whose index equals the published one
+# changes nothing.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
+: "${GH_REPO:=${GITHUB_REPOSITORY:?}}"
+export GH_REPO
+tag=repo-ios
+
+mapfile -t rows < <(python3 "$repo/tools/iosrepo" wanted)
+(( ${#rows[@]} )) || { echo 'No iOS package is pinned yet.'; exit 0; }
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/new" "$work/old"
+keep=()
+for row in "${rows[@]}"; do
+  read -r _arch file url sha256 <<< "$row"
+  curl -fsSL --retry 3 --max-time 300 -o "$work/new/$file" "$url"
+  echo "$sha256  $work/new/$file" | sha256sum -c --quiet - || { echo "$file does not match its pinned checksum" >&2; exit 1; }
+  keep+=("$file")
+done
+python3 "$repo/tools/iosrepo" index "$work/new"
+
+if ! gh release view "$tag" >/dev/null 2>&1; then
+  gh release create "$tag" --latest=false --title "Package repository: iOS" --notes \
+"The source for jailbreak package managers on iPhone and iPad (Cydia, Sileo, Zebra). Not a release to download by hand: add it as a source.
+
+    https://github.com/$GH_REPO/releases/download/$tag/
+
+See the README."
+fi
+gh release download "$tag" --pattern Packages --dir "$work/old" 2>/dev/null || true
+if [[ -f $work/old/Packages ]] && cmp -s "$work/old/Packages" "$work/new/Packages"; then
+  echo "$tag is current."
+  exit 0
+fi
+gh release upload "$tag" --clobber "${keep[@]/#/$work/new/}"
+gh release upload "$tag" --clobber "$work"/new/Packages "$work"/new/Packages.gz "$work"/new/Packages.bz2 "$work"/new/Release
+mapfile -t assets < <(gh release view "$tag" --json assets --jq '.assets[].name')
+mapfile -t stale < <(python3 "$repo/tools/iosrepo" prune --keep "${keep[@]}" --assets "${assets[@]}")
+for asset in "${stale[@]}"; do
+  gh release delete-asset "$tag" "$asset" --yes
+done
+echo "Published to $tag: ${keep[*]}${stale[*]:+; removed: ${stale[*]}}"

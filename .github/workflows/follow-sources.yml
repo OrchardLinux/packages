@@ -14,6 +14,10 @@ name: Follow sources
 #   {"repo": "OrchardLinux/orchard", "tag": "vX"}, otherwise when a scheduled
 #   run finds orchard's latest release newer than their pin. A tag older than
 #   the pin moves nothing;
+# - a source repository that an iOS package follows (packages/NAME/ios/package.json)
+#   made a release with that package's .deb files: the pin moves to it
+#   (`tools/iosrepo follow`), committed the same way, and the build publishes
+#   repo-ios;
 # - Arch moved a library a published package is locked to (LLVM under Mesa):
 #   the package's pkgrel is raised and it is built again against today's Arch.
 on:
@@ -57,11 +61,22 @@ jobs:
         run: |
           python3 tools/pkgrepo bump ${SENT_REPOSITORY:+--repository "$SENT_REPOSITORY"} \
             ${PACKAGE:+--package "$PACKAGE"} ${SENT_TAG:+--tag "$SENT_TAG"} ${TAG:+--tag "$TAG"}
+      - id: ios
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SENT_REPOSITORY: ${{ github.event.client_payload.repo }}
+          SENT_TAG: ${{ github.event.client_payload.tag }}
+          PACKAGE: ${{ inputs.package }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 tools/iosrepo follow ${SENT_REPOSITORY:+--repository "$SENT_REPOSITORY"} \
+            ${PACKAGE:+--package "$PACKAGE"} ${SENT_TAG:+--tag "$SENT_TAG"} ${TAG:+--tag "$TAG"}
       - env:
           GH_TOKEN: ${{ github.token }}
-          MOVED: ${{ steps.bump.outputs.moved }}
+          MOVED: ${{ steps.bump.outputs.moved }} ${{ steps.ios.outputs.moved }}
         run: |
-          ci/commit-and-build "${MOVED// /, }: the source's new release"
+          moved=$(echo $MOVED)
+          ci/commit-and-build "${moved// /, }: the source's new release"
   installable:
     if: github.event.schedule == '37 */6 * * *' || inputs.installable
     runs-on: ubuntu-24.04-arm

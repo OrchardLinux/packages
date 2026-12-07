@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### iOS: the source for jailbreak package managers
+
+- iPhones and iPads that are jailbroken already get a source for Cydia,
+  Sileo and Zebra, `https://github.com/OrchardLinux/packages/releases/download/repo-ios/`:
+  Resize APFS installs from it with the existing jailbreak, from Resize
+  APFS's first release with packages on.
+
 ## 2026-12-06
 
 ### wlroots0.20 1:0.20.2-3
