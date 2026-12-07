@@ -80,6 +80,30 @@ repository is the release named after it (`aarch64`, `armv7`).
 A test tablet installed before kernel packages takes its kernel package once with
 `pacman -S --overwrite '/usr/*' linux-orchard-PLATFORM` (Alpine: `apk add --allow-untrusted linux-orchard-PLATFORM`).
 
+## iOS
+
+The packages for iPhone and iPad themselves, for a device that is jailbroken
+already: its package manager (Cydia, Sileo, Zebra) installs them with that
+jailbreak's own root. Add this source:
+
+    https://github.com/OrchardLinux/packages/releases/download/repo-ios/
+
+| Package | iphoneos-arm | iphoneos-arm64 | What |
+|---|---|---|---|
+| `resize-apfs` | yes | yes | [Resize APFS](https://github.com/OrchardLinux/resize-apfs): makes room next to iOS by shrinking its storage. Follows its releases; nothing is published before its first release with packages. |
+
+Its own base, not a Debian one: the index has the layout jailbreak package
+managers read (a flat repository) and their architectures, `iphoneos-arm`
+(installs into the system itself; iOS 12 to 14: unc0ver, Chimera, Odyssey,
+checkra1n) and `iphoneos-arm64` (rootless under `/var/jb`; iOS 15 and later:
+Dopamine, palera1n). Nothing is built here: a source's release builds its
+`.deb` files, and `packages/NAME/ios/package.json` pins that release and each
+file's checksum. `tools/iosrepo follow` moves the pin when the source makes a
+release with every architecture's package (the follow-sources workflow runs
+it), and every push to `main` publishes the release `repo-ios` with
+`ci/publish-ios`: the pinned files, checked, and their index (`Packages`,
+`Packages.gz`, `Packages.bz2`, `Release`).
+
 ## Layout
 
 ```
@@ -89,8 +113,10 @@ packages/NAME/patches/        changes to the source, for every base
 packages/NAME/arch/           the Arch recipe (PKGBUILD) and its files
 packages/NAME/alpine/         the Alpine recipe (APKBUILD) and its scripts
 packages/NAME/tests/          tests of the patches; the recipe's check() runs them
+packages/NAME/ios/package.json  an iOS package: the source release and each .deb's checksum
 ci/                           the build container and the build, publish and install-check scripts
 tools/pkgrepo                 what to build, moving pins (see --help)
+tools/iosrepo                 the iOS repository: its pins, their moves, its index (see --help)
 ```
 
 ## How it builds

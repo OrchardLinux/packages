@@ -1,0 +1,9 @@
+{
+  "repository": "OrchardLinux/resize-apfs",
+  "track": "releases",
+  "asset": "resize-apfs_{version}_{arch}.deb",
+  "architectures": [
+    "iphoneos-arm",
+    "iphoneos-arm64"
+  ]
+}
