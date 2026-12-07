@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omarchy-a 0.4.10-7
+
+- Omaweb, the very light browser, and Camera come with Omarchy A on every
+  tablet, so tablets that are already installed get both with their next
+  update.
+
 ### omacam 0.1.0-1
 
 - Camera, the camera app on Qt (the live picture of the device's cameras,

@@ -56,6 +56,12 @@ class Recipes(unittest.TestCase):
         for name in ('gum', 'yay'):
             self.assertRegex(common, rf'(?m)^  {name}$', name)
 
+    def test_omarchy_a_brings_omaweb_and_camera_on_every_board(self):
+        omarchy_a = (ROOT / 'packages/omarchy-a/arch/PKGBUILD').read_text()
+        common = omarchy_a[omarchy_a.index('depends=('):omarchy_a.index('depends_aarch64=')]
+        for name in ('omaweb', 'omacam'):
+            self.assertRegex(common, rf'(?m)^  {name}$', name)
+
     def test_the_kernel_packages_exist_for_both_bases(self):
         for platform, arch, alpine in (('apple-16k', 'aarch64', 'aarch64'), ('apple-4k', 'aarch64', 'aarch64'),
                                        ('apple-armv7', 'armv7h', 'armv7')):
