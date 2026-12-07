@@ -1,0 +1,126 @@
+diff --git a/src/wayland/wlr_layershell/wlr_layershell.cpp b/src/wayland/wlr_layershell/wlr_layershell.cpp
+index d675925..089abac 100644
+--- a/src/wayland/wlr_layershell/wlr_layershell.cpp
++++ b/src/wayland/wlr_layershell/wlr_layershell.cpp
+@@ -5,6 +5,7 @@
+ #include <qobject.h>
+ #include <qqmllist.h>
+ #include <qquickitem.h>
++#include <qtenvironmentvariables.h>
+ #include <qtypes.h>
+ 
+ #include "../../core/qmlscreen.hpp"
+@@ -105,19 +106,35 @@ void WlrLayershell::connectBridge(LayerSurfaceBridge* bridge) {
+ 
+ void WlrLayershell::onBridgeDestroyed() { this->bridge = nullptr; }
+ 
++void WlrLayershell::setKeepAlive(bool keepAlive) {
++	if (this->bKeepAlive == keepAlive) return;
++	this->bKeepAlive = keepAlive;
++	if (!this->bKeepAlive && !this->mVisible && !this->isVisibleDirect()) this->deleteWindow();
++}
++
+ bool WlrLayershell::deleteOnInvisible() const {
+ 	// Qt windows behave weirdly when geometry is modified and setVisible(false)
+ 	// is subsequently called in the same frame.
+ 	// It will attach buffers to the wayland surface unconditionally before
+ 	// the surface receives a configure event, causing a protocol error.
+-	// To remedy this we forcibly disallow window reuse.
+-	return true;
++	// Keep the delete-on-hide workaround unless the panel explicitly opts into reuse.
++	static const bool forceDelete = qEnvironmentVariable("QS_LAYERSHELL_KEEP_ALIVE") == QStringLiteral("0");
++	return !this->bKeepAlive.value() || forceDelete;
++}
++
++void WlrLayershell::prepareReuseWindow() {
++	// The new Wayland role reads the bridge state during setVisible(true).
++	if (this->bridge) {
++		this->bridge->state = this->computeState();
++	} else {
++		this->connectBridge(LayerSurfaceBridge::init(this->window, this->computeState()));
++	}
+ }
+ 
+ void WlrLayershell::onPolished() {
+ 	if (this->bridge) {
+ 		this->bridge->state = this->computeState();
+-		this->bridge->commitState();
++		if (this->isVisibleDirect()) this->bridge->commitState();
+ 	}
+ 
+ 	this->ProxyWindowBase::onPolished();
+diff --git a/src/wayland/wlr_layershell/wlr_layershell.hpp b/src/wayland/wlr_layershell/wlr_layershell.hpp
+index 0f5617f..e5f0d5f 100644
+--- a/src/wayland/wlr_layershell/wlr_layershell.hpp
++++ b/src/wayland/wlr_layershell/wlr_layershell.hpp
+@@ -106,6 +106,8 @@ class WlrLayershell: public ProxyWindowBase {
+ 	Q_PROPERTY(QString namespace READ ns WRITE setNamespace NOTIFY namespaceChanged);
+ 	/// The degree of keyboard focus taken. Defaults to `KeyboardFocus.None`.
+ 	Q_PROPERTY(qs::wayland::layershell::WlrKeyboardFocus::Enum keyboardFocus READ keyboardFocus WRITE setKeyboardFocus NOTIFY keyboardFocusChanged);
++	/// Keep the Qt Quick window and scene when the layer surface is unmapped. Defaults to false.
++	Q_PROPERTY(bool keepAlive READ keepAlive WRITE setKeepAlive NOTIFY keepAliveChanged);
+ 
+ 	QSDOC_HIDE Q_PROPERTY(Anchors anchors READ anchors WRITE setAnchors NOTIFY anchorsChanged);
+ 	QSDOC_HIDE Q_PROPERTY(qint32 exclusiveZone READ exclusiveZone WRITE setExclusiveZone NOTIFY exclusiveZoneChanged);
+@@ -125,6 +127,7 @@ public:
+ 	void connectWindow() override;
+ 	ProxiedWindow* disownWindow(bool keepItemOwnership = false) override;
+ 	[[nodiscard]] bool deleteOnInvisible() const override;
++	void prepareReuseWindow() override;
+ 
+ 	void onPolished() override;
+ 	void trySetWidth(qint32 implicitWidth) override;
+@@ -141,6 +144,9 @@ public:
+ 	[[nodiscard]] WlrKeyboardFocus::Enum keyboardFocus() const { return this->bKeyboardFocus; }
+ 	void setKeyboardFocus(WlrKeyboardFocus::Enum focus) { this->bKeyboardFocus = focus; }
+ 
++	[[nodiscard]] bool keepAlive() const { return this->bKeepAlive; }
++	void setKeepAlive(bool keepAlive);
++
+ 	[[nodiscard]] Anchors anchors() const { return this->bAnchors; }
+ 	void setAnchors(Anchors anchors) { this->bAnchors = anchors; }
+ 
+@@ -170,6 +176,7 @@ signals:
+ 	void layerChanged();
+ 	void namespaceChanged();
+ 	void keyboardFocusChanged();
++	void keepAliveChanged();
+ 	QSDOC_HIDE void anchorsChanged();
+ 	QSDOC_HIDE void exclusiveZoneChanged();
+ 	QSDOC_HIDE void exclusionModeChanged();
+@@ -195,6 +202,7 @@ private:
+ 	Q_OBJECT_BINDABLE_PROPERTY(WlrLayershell, Margins, bMargins, &WlrLayershell::marginsChanged);
+ 	Q_OBJECT_BINDABLE_PROPERTY(WlrLayershell, qint32, bExclusiveZone, &WlrLayershell::exclusiveZoneChanged);
+ 	Q_OBJECT_BINDABLE_PROPERTY(WlrLayershell, WlrKeyboardFocus::Enum, bKeyboardFocus, &WlrLayershell::keyboardFocusChanged);
++	Q_OBJECT_BINDABLE_PROPERTY_WITH_ARGS(WlrLayershell, bool, bKeepAlive, false, &WlrLayershell::keepAliveChanged);
+ 	Q_OBJECT_BINDABLE_PROPERTY_WITH_ARGS(WlrLayershell, ExclusionMode::Enum, bExclusionMode, ExclusionMode::Auto, &WlrLayershell::exclusionModeChanged);
+ 	Q_OBJECT_BINDABLE_PROPERTY(WlrLayershell, qint32, bcExclusiveZone);
+ 	Q_OBJECT_BINDABLE_PROPERTY(WlrLayershell, Qt::Edge, bcExclusionEdge);
+diff --git a/src/window/proxywindow.cpp b/src/window/proxywindow.cpp
+index bc0181c..2087f0a 100644
+--- a/src/window/proxywindow.cpp
++++ b/src/window/proxywindow.cpp
+@@ -312,7 +312,10 @@ void ProxyWindowBase::setVisibleDirect(bool visible) {
+ 		}
+ 
+ 		if (this->window != nullptr) {
+-			if (visible) this->polishItems();
++			if (visible) {
++				if (!this->window->isVisible()) this->prepareReuseWindow();
++				this->polishItems();
++			}
+ 			this->window->setVisible(visible);
+ 			this->bBackerVisibility = visible;
+ 		}
+diff --git a/src/window/proxywindow.hpp b/src/window/proxywindow.hpp
+index f03416c..71e9044 100644
+--- a/src/window/proxywindow.hpp
++++ b/src/window/proxywindow.hpp
+@@ -96,6 +96,7 @@ public:
+ 	virtual void connectWindow();
+ 	virtual void completeWindow();
+ 	virtual void postCompleteWindow();
++	virtual void prepareReuseWindow() {}
+ 	[[nodiscard]] virtual bool deleteOnInvisible() const;
+ 
+ 	[[nodiscard]] QQuickWindow* backingWindow() const;
