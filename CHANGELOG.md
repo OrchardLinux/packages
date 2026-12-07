@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omaweb 0.1.0-1
+
+- Omaweb, a very light browser for the low-spec devices, the boards where
+  Firefox is too heavy to be usable, is in [orchard] for every board. It
+  follows Omaweb's releases: nothing is published before its first one.
+
 ### omarchy-a 0.4.10-6
 
 - gum and yay are installed with Omarchy A on every tablet, ARMv7 included,

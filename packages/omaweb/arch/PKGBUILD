@@ -1,0 +1,37 @@
+# Omaweb, the very light browser for Omarchy A's low-spec devices, from
+# OrchardLinux/omaweb, which keeps this recipe (pkgbuild/packages-recipe) and
+# builds it from each of its commits with this repository's builder. It follows
+# omaweb's releases: until the first one, source.json pins no tag and nothing
+# is built or published here; the pinned commit is what local image builds
+# (orchard build --packages) take. tools/pkgrepo bump writes _commit, pkgver,
+# pkgrel and the archive's checksum when a release moves it (../source.json).
+
+pkgname=omaweb
+_commit=11de7eaaee318cbe7c81766e6e314f240aa312a5
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Very light touch browser for Omarchy A's low-spec devices (Qt Quick, WPE WebKit)"
+arch=('aarch64' 'armv7h')
+url='https://github.com/OrchardLinux/omaweb'
+license=('MIT' 'CC-BY-3.0')
+# wpewebkit brings wpe-platform-2.0, EGL (mesa/libglvnd) and GLib.
+depends=('qt6-base' 'qt6-declarative' 'wpewebkit')
+makedepends=('cmake' 'ninja' 'pkgconf')
+source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('a8ca99d014304f782cfe95c117a191a86587226f071e19cfb81849a7b5cb3584')
+
+build() {
+    cmake -S "omaweb-${_commit}" -B build -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build build
+}
+
+check() {
+    # Unit tests only; they need no display.
+    QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+}
+
+package() {
+    DESTDIR="${pkgdir}" cmake --install build
+    install -Dm644 "omaweb-${_commit}/LICENSE" "${pkgdir}/usr/share/licenses/omaweb/LICENSE"
+}
