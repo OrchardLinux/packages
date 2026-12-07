@@ -2,40 +2,17 @@
 # ALARM: Kevin Mihelich <kevin@archlinuxarm.org>
 #  - build v7 with vfpv3, neon is broken
 #
-# Orchard: Arch Linux ARM's wpewebkit for armv7h with ../patches, in the place
-# of ALARM's wpewebkit. Since WebKit 2.54 (04f3239284c0) the IDL bindings
-# generator's Hasher.pm needs a Perl with 64-bit integers; armv7h's Perl has
-# 32-bit ones, so every key of the generated static-property hash tables gets
-# the same hash, and page JavaScript in every armv7h WPE browser (Omaweb) finds
-# none of the window's lazy globals: setTimeout, location, fetch, every
-# interface constructor read as undefined. The patch falls back to the same
-# hash in arbitrary precision there; the generated sources are byte-identical
-# to a 64-bit Perl's. aarch64's Perl is 64-bit and ALARM's build is right
-# there, so this recipe is armv7h only. Drop it when a WebKit release has the
-# fix. The name is ALARM's and [orchard] is listed first, so pacman takes this
-# one; the epoch puts it above whatever ALARM build a tablet already has.
-#
-# Based on Arch's recipe (extra/wpewebkit 2.54.4-1, packaging commit
-# 360091f7294dbdf7d244d14656c1d2a241367a07) with ALARM's armv7 changes
-# (archlinuxarm/PKGBUILDs extra/wpewebkit, commit
-# 45e46525aa0861cbaa6a60ce44d05171e7fa4f47): GCC and GNU ld instead of Clang
-# and lld, no -fcf-protection=none, vfpv3 instead of NEON. The same options,
-# dependencies and files, with these differences:
-#  - one package: the documentation (Arch's wpewebkit-docs) is built as Arch
-#    builds it but not packaged, as tablets don't install it;
-#  - the source is pinned by its checksum (source.json), without the signature;
-#  - prepare() checks that the patched generator hashes as a 64-bit Perl does;
-#  - the link of libWPEWebKit, a 32-bit process, uses -Wl,--no-keep-memory
-#    (output unchanged), which WebKit itself sets only for Debug builds;
-#  - check() scans the built library's largest hash table (../tests).
+# Based on Arch extra/wpewebkit 2.54.4-1 (360091f7294d) and ALARM's
+# armv7h changes (45e46525aa08). Hasher.pm produces identical IDL tables
+# on 32- and 64-bit Perl. The Skia backport skips filters outside damage.
 
 pkgname=wpewebkit
 epoch=1
 pkgver=2.54.4
-pkgrel=1
-pkgdesc="Embeddable web content engine, with OrchardLinux's 32-bit Perl fix"
+pkgrel=3
+pkgdesc="Embeddable web content engine"
 url="https://wpewebkit.org"
-arch=('armv7h')
+arch=('aarch64' 'armv7h')
 license=(
   # :sort ui /\v^\s*['"]?/
   'AFL-2.0 OR GPL-2.0-or-later'
@@ -140,13 +117,18 @@ provides=(libWPEWebKit-2.0.so)
 source=(
   $url/releases/wpewebkit-$pkgver.tar.xz
   0001-bindings-Hasher.pm-32-bit-Perl.patch
+  0001-skia-skip-filters-outside-damage.patch
 )
 sha256sums=('1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7'
-            '2c97d776ca89c7e77daf9f72f51bfcaf5aceda9dbd3e8a56381ea9073cad5060')
+            '2c97d776ca89c7e77daf9f72f51bfcaf5aceda9dbd3e8a56381ea9073cad5060'
+            '9ed629243243b08f34cc5672cc4e071292ce678ff0b6be5dfb5b8d31e7c0bc7e')
 
 prepare() {
   cd wpewebkit-$pkgver
-  patch --batch --fuzz=0 -p1 -i "$srcdir/0001-bindings-Hasher.pm-32-bit-Perl.patch"
+  local file
+  for file in "${source[@]:1}"; do
+    patch --batch --fuzz=0 -p1 -i "$srcdir/$file"
+  done
 
   # The generator's hashes on this Perl must be a 64-bit Perl's (computed there,
   # with the unpatched Hasher.pm's native path): short, 4..16-byte and >48-byte
@@ -182,24 +164,15 @@ build() {
     -D USE_LIBBACKTRACE=OFF
   )
 
-  # Upstream prefers Clang
-  # https://gitlab.archlinux.org/archlinux/packaging/packages/webkitgtk-6.0/-/issues/4
-  #export CC=clang CXX=clang++
-  #LDFLAGS+=" -fuse-ld=lld"
-
   # Skia uses malloc_usable_size
   CFLAGS="${CFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
   CXXFLAGS="${CXXFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
 
-  # JITted code crashes when CET is used
-  #CFLAGS+=' -fcf-protection=none'
-  #CXXFLAGS+=' -fcf-protection=none'
-
-  [[ $CARCH == "armv7h" ]] && CFLAGS=`echo $CFLAGS | sed -e 's/neon/vfpv3/'` && CXXFLAGS="$CFLAGS"
-
-  # Orchard: GNU ld keeps less in memory while linking libWPEWebKit, a 32-bit
-  # process (WebKit's cmake does this for Debug builds only).
-  LDFLAGS+=" -Wl,--no-keep-memory"
+  if [[ $CARCH == armv7h ]]; then
+    CFLAGS="${CFLAGS//neon/vfpv3}"
+    CXXFLAGS="${CXXFLAGS//neon/vfpv3}"
+    LDFLAGS+=" -Wl,--no-keep-memory"
+  fi
 
   cmake -S wpewebkit-$pkgver -B build -G Ninja "${cmake_options[@]}"
   cmake --build build

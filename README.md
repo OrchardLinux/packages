@@ -23,7 +23,7 @@ built for both.
 | `wlroots0.20` | yes | yes | Arch's wlroots 0.20 with fast rotated software compositing and a GLES2 renderer that reads shared-memory buffers in place. Replaces Arch's `wlroots0.20`. |
 | `labwc` | yes | yes | Labwc with the tablet patches: touch input fixes, bottom-edge swipe, session transitions, the overview. Replaces Arch's `labwc`. |
 | `libqmi` | yes | yes | Arch's libqmi that also opens modems whose firmware lacks CTL Get Version Info (the iPhone 6's baseband), so ModemManager can use them. Replaces Arch's `libqmi`. |
-| `wpewebkit` | - | yes | Arch Linux ARM's WPE WebKit (Omaweb's engine) with the bindings generator fixed for 32-bit Perl: built on armv7h's Perl, the window's hash table collapses and page JavaScript finds no `setTimeout`, `location`, `fetch` or interface constructors. aarch64's build is right and stays Arch Linux ARM's. Replaces Arch Linux ARM's `wpewebkit` until a WebKit release has the fix. |
+| `wpewebkit` | yes | yes | WPE WebKit for Omaweb. Skia skips filter work outside the damaged region on both architectures. The bindings generator handles 32-bit Perl on armv7h. |
 | `libva-v4l2-request` | yes | - | VA-API on orchard's hardware video decoders. |
 | `omactivity` | yes | yes | The touch task manager, from [OrchardLinux/omactivity](https://github.com/OrchardLinux/omactivity). Follows its releases (the published pin is newer than v0.1.0; its next release moves it). |
 | `omacam` | yes | yes | Camera, the camera app (live picture of the device's cameras, photos to Pictures), from [OrchardLinux/camera](https://github.com/OrchardLinux/camera), which keeps the recipe and builds it from each commit. Follows its releases. |

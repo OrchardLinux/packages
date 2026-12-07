@@ -43,8 +43,7 @@ class Recipes(unittest.TestCase):
         self.assertEqual(pkgrepo.recipe('mesa')['arch'], ['aarch64', 'armv7h'])
         self.assertEqual(pkgrepo.recipe('omacalc')['arch'], ['armv7h'])
         self.assertEqual(pkgrepo.recipe('labwc')['arch'], ['aarch64', 'armv7h'])
-        # aarch64's Perl has 64-bit integers: Arch Linux ARM's WebKit is right there.
-        self.assertEqual(pkgrepo.recipe('wpewebkit')['arch'], ['armv7h'])
+        self.assertEqual(pkgrepo.recipe('wpewebkit')['arch'], ['aarch64', 'armv7h'])
 
     def test_yay_is_on_every_board_and_follows_its_releases(self):
         # One rule for every board: upstream Omarchy publishes yay for 64-bit only.
