@@ -7,7 +7,7 @@
 # pkgrel and the archive's checksum when a release moves it (../source.json).
 
 pkgname=omaweb
-_commit=fe83e9c60d6d01b6c8e931a5dd881257c537ca2f
+_commit=bf7c0165f21e79f1ef05da08fef6b92600809c50
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Very light touch browser for Omarchy A's low-spec devices (Qt Quick, WPE WebKit)"
@@ -18,7 +18,7 @@ license=('MIT' 'CC-BY-3.0')
 depends=('qt6-base' 'qt6-declarative' 'wpewebkit' 'hicolor-icon-theme')
 makedepends=('cmake' 'ninja' 'pkgconf')
 source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('4d4d7da6814b7753b1e12120892b9748497c1f890b8963d5e63a518c95dbd83a')
+sha256sums=('60d470ca30217a5e0929a54e18de757c6fc86c8e7d38e2752062fd3c2d4a55d6')
 
 build() {
     cmake -S "omaweb-${_commit}" -B build -G Ninja \
