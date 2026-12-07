@@ -12,7 +12,14 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
-### mesa 1:27.0.0.6-3
+### iOS: the source for jailbreak package managers
+
+- iPhones and iPads that are jailbroken already get a source for Cydia,
+  Sileo and Zebra, `https://github.com/OrchardLinux/packages/releases/download/repo-ios/`:
+  Resize APFS installs from it with the existing jailbreak, from Resize
+  APFS's first release with packages on.
+
+### mesa 1:27.0.0.7-2
 
 - The 32-bit iPads and iPhones (A5, A5X, A6) get Orchard's Mesa too, with
   the SGX543 GPU's own OpenGL ES driver: where the board's GPU firmware is
@@ -21,6 +28,34 @@ to `main` publishes every changed version at once, so when merging, rename
   changes on the 64-bit boards.
 
 ## 2026-12-06
+
+### wlroots0.20 1:0.20.2-3
+
+- Changing the display's refresh rate at the same resolution, such as
+  ProMotion's 120, 60 and 24 Hz on the iPad Pro 10.5, no longer flashes a
+  black frame before the desktop repaints (grierj).
+
+### omarchy-a 0.4.10-4
+
+- Network Speed Test works: the speed test client (`omarchy-speedtest`) is
+  installed with Omarchy A, from upstream Omarchy's repository on 64-bit
+  tablets and from [orchard] on ARMv7 (jannyg).
+- yay is installed with Omarchy A on 64-bit tablets, from upstream Omarchy's
+  repository, so the menu's AUR entries (Install > Browser > Brave,
+  Install > AUR and others) can install. ARMv7 tablets stay without it
+  (jannyg).
+
+### omarchy-a 0.4.10-3
+
+- Emoji show in colour in the terminal, TUIs and Firefox instead of blank
+  boxes: the package now depends on Noto Color Emoji (about 10 MB installed)
+  (ozz1ee-dev).
+
+### omarchy-a 0.4.10-2
+
+- Apps that run in a terminal, and the menu's Install or Remove Package
+  entries, open in foot: the package now depends on xdg-terminal-exec
+  (ozz1ee-dev).
 
 ### mesa 1:27.0.0.6-2
 

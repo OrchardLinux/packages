@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""The iOS package repository: packages for jailbreak package managers (Cydia,
+Sileo, Zebra) on iPhone and iPad, published as the release repo-ios.
+
+  iosrepo check                       every iOS pin is complete
+  iosrepo wanted                      the packages the pins name: ARCH FILE URL SHA256, one per line
+  iosrepo follow [--repository R] [--package NAME] [--tag TAG]
+                                      move pins to their source's newest release (or TAG) that
+                                      carries every architecture's package; prints what moved
+  iosrepo index DIR                   write Packages, Packages.gz, Packages.bz2 and Release for
+                                      the .deb files in DIR
+  iosrepo prune --keep FILE... --assets ASSET...
+                                      which published packages no pin names any more
+
+Its own base, not a Debian one: the index has the layout jailbreak package
+managers read (a flat repository, `deb URL ./`), its architectures are
+iphoneos-arm (into the system itself, iOS 12 to 14) and iphoneos-arm64
+(rootless, /var/jb), and nothing is built here. A source repository's release
+builds its .deb files; a pin, packages/NAME/ios/package.json, names that
+release and each file's checksum:
+
+  {"repository": "OrchardLinux/resize-apfs", "track": "releases",
+   "asset": "resize-apfs_{version}_{arch}.deb", "architectures": ["iphoneos-arm", "iphoneos-arm64"],
+   "tag": "v0.6.0", "version": "0.6.0",
+   "files": {"iphoneos-arm": {"url": "...", "sha256": "..."}, ...}}
+
+Without "tag" the package waits for its source's first release with packages.
+Standard library only.
+"""
+import argparse
+import bz2
+import gzip
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import re
+import sys
+import tarfile
+from urllib.request import Request, urlopen
+
+ROOT = Path(__file__).resolve().parents[1]
+PACKAGES = ROOT / 'packages'
+ARCHITECTURES = ('iphoneos-arm', 'iphoneos-arm64')
+TAG = 'repo-ios'
+# Release fields jailbreak package managers show for the source.
+ORIGIN = 'Orchard'
+DESCRIPTION = 'Orchard Linux: tools for putting Linux on iPhone and iPad'
+
+
+def fail(message):
+    sys.exit(f'iosrepo: {message}')
+
+
+def names():
+    return sorted(p.parent.parent.name for p in PACKAGES.glob('*/ios/package.json'))
+
+
+def pin_path(name):
+    return PACKAGES / name / 'ios' / 'package.json'
+
+
+def pin(name):
+    return json.loads(pin_path(name).read_text())
+
+
+def waiting(source):
+    return source.get('track') == 'releases' and 'tag' not in source
+
+
+def check(_args=None):
+    for name in names():
+        source = pin(name)
+        for key in ('repository', 'track', 'asset', 'architectures'):
+            if key not in source:
+                fail(f'{name}: package.json lacks "{key}"')
+        unknown = set(source['architectures']) - set(ARCHITECTURES)
+        if unknown:
+            fail(f'{name}: unknown architectures {sorted(unknown)}')
+        if waiting(source):
+            continue
+        for key in ('tag', 'version', 'files'):
+            if key not in source:
+                fail(f'{name}: a pinned release needs "{key}"')
+        for arch in source['architectures']:
+            entry = source['files'].get(arch)
+            if not entry or not re.fullmatch(r'[0-9a-f]{64}', entry.get('sha256', '')) or not entry.get('url', '').startswith('https://'):
+                fail(f'{name}: {arch} needs an https url and a sha256')
+            if not entry['url'].endswith('/' + asset_name(source, source['version'], arch)):
+                fail(f'{name}: {arch} url does not name {asset_name(source, source["version"], arch)}')
+
+
+def asset_name(source, version, arch):
+    return source['asset'].format(version=version, arch=arch)
+
+
+def wanted(_args=None):
+    for name in names():
+        source = pin(name)
+        if waiting(source):
+            continue
+        for arch in source['architectures']:
+            entry = source['files'][arch]
+            print(arch, asset_name(source, source['version'], arch), entry['url'], entry['sha256'])
+
+
+def fetch(url, binary=True):
+    headers = {'User-Agent': 'orchard-packages'}
+    token = os.environ.get('GH_TOKEN') or os.environ.get('GITHUB_TOKEN')
+    if token and url.startswith('https://api.github.com/'):
+        headers['Authorization'] = 'Bearer ' + token
+    with urlopen(Request(url, headers=headers), timeout=60) as response:
+        data = response.read()
+    return data if binary else data.decode()
+
+
+def version_key(version):
+    return [int(part) if part.isdigit() else part for part in re.split(r'[.\-+~]', version)]
+
+
+def follow_one(name, tag=None, fetch=fetch):
+    """Moves NAME's pin to TAG or its source's newest release with every package; True if it moved."""
+    source = pin(name)
+    if source.get('track') != 'releases':
+        return False
+    path = f'repos/{source["repository"]}/releases/' + (f'tags/{tag}' if tag else 'latest')
+    release = json.loads(fetch('https://api.github.com/' + path, binary=False))
+    version = release['tag_name'].removeprefix('v')
+    if source.get('tag') == release['tag_name']:
+        return False
+    if 'version' in source and version_key(version) <= version_key(source['version']):
+        print(f'{name}: {release["tag_name"]} is not newer than {source["tag"]}; the pin stays', file=sys.stderr)
+        return False
+    assets = {a['name']: a['browser_download_url'] for a in release.get('assets', [])}
+    files = {}
+    for arch in source['architectures']:
+        file = asset_name(source, version, arch)
+        if file not in assets:
+            print(f'{name}: {release["tag_name"]} has no {file}; the pin stays', file=sys.stderr)
+            return False
+        files[arch] = {'url': assets[file], 'sha256': hashlib.sha256(fetch(assets[file])).hexdigest()}
+    source.update(tag=release['tag_name'], version=version, files=files)
+    pin_path(name).write_text(json.dumps(source, indent=2) + '\n')
+    return True
+
+
+def follow(args):
+    moved = []
+    for name in names():
+        if args.package and name != args.package:
+            continue
+        if args.repository and pin(name)['repository'] != args.repository:
+            continue
+        if follow_one(name, args.tag):
+            moved.append(name)
+    print(' '.join(moved))
+    output = os.environ.get('GITHUB_OUTPUT')
+    if output:
+        with open(output, 'a') as handle:
+            handle.write(f'moved={" ".join(moved)}\n')
+
+
+def control_of(deb):
+    """The control file of a .deb (an ar archive with control.tar.gz or .xz)."""
+    data = Path(deb).read_bytes()
+    if not data.startswith(b'!<arch>\n'):
+        fail(f'{deb} is not a .deb')
+    at = 8
+    while at + 60 <= len(data):
+        header = data[at:at + 60]
+        member = header[:16].decode().strip().rstrip('/')
+        size = int(header[48:58].decode().strip())
+        body = data[at + 60:at + 60 + size]
+        if member.startswith('control.tar'):
+            with tarfile.open(fileobj=io.BytesIO(body)) as tar:
+                for entry in tar.getmembers():
+                    if entry.name in ('./control', 'control'):
+                        return tar.extractfile(entry).read().decode()
+        at += 60 + size + (size % 2)
+    fail(f'{deb} has no control file')
+
+
+def index(args):
+    folder = Path(args.dir)
+    stanzas = []
+    for deb in sorted(folder.glob('*.deb')):
+        data = deb.read_bytes()
+        control = control_of(deb).rstrip('\n')
+        stanzas.append(control + '\n'
+                       + f'Filename: ./{deb.name}\n'
+                       + f'Size: {len(data)}\n'
+                       + f'MD5sum: {hashlib.md5(data).hexdigest()}\n'
+                       + f'SHA256: {hashlib.sha256(data).hexdigest()}\n')
+    packages = '\n'.join(stanzas).encode()
+    files = {'Packages': packages,
+             'Packages.gz': gzip.compress(packages, mtime=0),
+             'Packages.bz2': bz2.compress(packages)}
+    for file, data in files.items():
+        (folder / file).write_bytes(data)
+    release = [f'Origin: {ORIGIN}', f'Label: {ORIGIN}', 'Suite: stable', 'Version: 1.0', 'Codename: ios',
+               'Architectures: ' + ' '.join(ARCHITECTURES), 'Components: main', f'Description: {DESCRIPTION}']
+    for field, digest in (('MD5Sum', hashlib.md5), ('SHA256', hashlib.sha256)):
+        release.append(f'{field}:')
+        release += [f' {digest(data).hexdigest()} {len(data)} {file}' for file, data in files.items()]
+    (folder / 'Release').write_text('\n'.join(release) + '\n')
+
+
+def prune(args):
+    for asset in args.assets:
+        if asset.endswith('.deb') and asset not in args.keep:
+            print(asset)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('check').set_defaults(run=check)
+    commands.add_parser('wanted').set_defaults(run=wanted)
+    command = commands.add_parser('follow')
+    command.add_argument('--repository')
+    command.add_argument('--package')
+    command.add_argument('--tag')
+    command.set_defaults(run=follow)
+    command = commands.add_parser('index')
+    command.add_argument('dir')
+    command.set_defaults(run=index)
+    command = commands.add_parser('prune')
+    command.add_argument('--keep', nargs='*', default=[])
+    command.add_argument('--assets', nargs='*', default=[])
+    command.set_defaults(run=prune)
+    args = parser.parse_args()
+    args.run(args)
+
+
+if __name__ == '__main__':
+    main()

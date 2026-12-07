@@ -18,7 +18,7 @@
 
 pkgname=omarchy-a
 pkgver=0.4.10
-pkgrel=1
+pkgrel=5
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omarchy-a'
@@ -40,9 +40,14 @@ depends=(
   # The shell's input-device and plugin-folder watches (inotifywait).
   inotify-tools
   foot
+  # Opens desktop entries with Terminal=true, and the menu actions that
+  # call it (Install/Remove Package), in foot.
+  xdg-terminal-exec
   ttf-dejavu
   ttf-jetbrains-mono-nerd
   ttf-nerd-fonts-symbols
+  # Colour emoji in foot, TUIs and Firefox.
+  noto-fonts-emoji
   firefox
   omafox
   omactivity
@@ -80,12 +85,17 @@ depends=(
   udisks2
 )
 # 64-bit: Mesa from OrchardLinux's fork and the VA-API bridge, both [orchard]'s;
-# Omacalc from upstream Omarchy's repository, signed with its key.
-depends_aarch64=(mesa libva-v4l2-request omarchy-keyring omacalc)
-# Upstream Omarchy publishes nothing for ARMv7: Omacalc is [orchard]'s.
-depends_armv7h=(omacalc)
-# The keyboard (wvkbd) and the cursor helper (wtype) are compiled in build().
-makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo)
+# Omacalc, the Network Speed Test's client (/usr/lib/omarchy/speedtest) and
+# yay, which the menu's AUR entries run, from upstream Omarchy's repository,
+# signed with its key.
+depends_aarch64=(mesa libva-v4l2-request omarchy-keyring omacalc omarchy-speedtest yay)
+# Upstream Omarchy publishes nothing for ARMv7: both are [orchard]'s.
+depends_armv7h=(omacalc omarchy-speedtest)
+# The keyboard (wvkbd), the cursor helper (wtype) and the power daemon
+# (omarchy-powerd, which talks to logind through sd-bus: systemd-libs has its
+# headers) are compiled in build().
+# jq: package() lays upstream's English command texts under ours (desktop/install-tree).
+makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-libs jq)
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
 conflicts=(omarchy)
 install=omarchy-a.install
