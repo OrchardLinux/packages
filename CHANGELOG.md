@@ -12,6 +12,8 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+## 2026-12-07
+
 ### omarchy-a 0.4.10-6
 
 - gum and yay are installed with Omarchy A on every tablet, ARMv7 included,
@@ -32,7 +34,7 @@ to `main` publishes every changed version at once, so when merging, rename
   Resize APFS installs from it with the existing jailbreak, from Resize
   APFS's first release with packages on.
 
-### mesa 1:27.0.0.7-2
+### mesa 1:27.0.0.8-1
 
 - The 32-bit iPads and iPhones (A5, A5X, A6) get Orchard's Mesa too, with
   the SGX543 GPU's own OpenGL ES driver: where the board's GPU firmware is

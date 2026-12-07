@@ -11,6 +11,8 @@ Sileo, Zebra) on iPhone and iPad, published as the release repo-ios.
                                       the .deb files in DIR
   iosrepo prune --keep FILE... --assets ASSET...
                                       which published packages no pin names any more
+  iosrepo current PACKAGES            exit 0 if the index PACKAGES (a published Packages file)
+                                      lists exactly the pinned files with their checksums
 
 Its own base, not a Debian one: the index has the layout jailbreak package
 managers read (a flat repository, `deb URL ./`), its architectures are
@@ -212,6 +214,32 @@ def prune(args):
             print(asset)
 
 
+def published(text):
+    """{file: SHA256} of the stanzas of a Packages index."""
+    listed = {}
+    for stanza in text.split('\n\n'):
+        fields = dict(line.split(': ', 1) for line in stanza.splitlines() if ': ' in line)
+        if 'Filename' in fields:
+            listed[fields['Filename'].removeprefix('./')] = fields.get('SHA256')
+    return listed
+
+
+def pinned():
+    """{file: SHA256} of every package the pins name."""
+    files = {}
+    for name in names():
+        source = pin(name)
+        if waiting(source):
+            continue
+        for arch in source['architectures']:
+            files[asset_name(source, source['version'], arch)] = source['files'][arch]['sha256']
+    return files
+
+
+def current(args):
+    sys.exit(0 if published(Path(args.packages).read_text()) == pinned() else 1)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     commands = parser.add_subparsers(dest='command', required=True)
@@ -229,6 +257,9 @@ def main():
     command.add_argument('--keep', nargs='*', default=[])
     command.add_argument('--assets', nargs='*', default=[])
     command.set_defaults(run=prune)
+    command = commands.add_parser('current')
+    command.add_argument('packages')
+    command.set_defaults(run=current)
     args = parser.parse_args()
     args.run(args)
 
