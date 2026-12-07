@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omaweb 0.1.0-1
+
+- Omaweb, a very light browser for the low-spec devices, the boards where
+  Firefox is too heavy to be usable, is in [orchard] for every board, from
+  its first release, 0.1.0. It follows Omaweb's releases.
+
 ### labwc 0.20.2-16
 
 - Without a GPU, swiping on into the zone where letting go goes home fades
