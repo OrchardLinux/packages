@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 0.20.2-15
+
+- Without a GPU (the software desktop) the swipe up from the bottom still
+  goes on to the home screen: let go far up and the windows go at once,
+  without the shrinking animation the processor would have to draw. Home
+  and a tap beside the windows in the overview do the same.
+
 ### labwc 0.20.2-14
 
 - A swipe up from the bottom goes on through the overview to the home

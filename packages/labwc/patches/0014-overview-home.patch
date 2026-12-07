@@ -678,7 +678,7 @@ index 379033f..f9101bc 100644
  	startup_tick(output);
  
 diff --git a/src/overview.c b/src/overview.c
-index 5029a85..bf46d57 100644
+index 5029a85..f57a44e 100644
 --- a/src/overview.c
 +++ b/src/overview.c
 @@ -3,6 +3,7 @@
@@ -1169,7 +1169,7 @@ index 5029a85..bf46d57 100644
  
  	seat_focus_override_end(&server.seat, /*restore_focus*/ !chosen);
  	if (chosen) {
-@@ -1619,6 +1955,47 @@ finish(struct view *chosen)
+@@ -1619,6 +1955,52 @@ finish(struct view *chosen)
  	redraw();
  }
  
@@ -1204,6 +1204,11 @@ index 5029a85..bf46d57 100644
 +static void
 +start_homing(void)
 +{
++	if (!ov.live) {
++		/* Without a GPU nothing moves that need not: at once. */
++		leave_home();
++		return;
++	}
 +	card_menu_close();
 +	ov.press.down = false;
 +	ov.gesture.pending = false;
@@ -1217,7 +1222,7 @@ index 5029a85..bf46d57 100644
  void
  overview_toggle(bool keyboard)
  {
-@@ -1696,6 +2073,40 @@ overview_tick(struct output *output)
+@@ -1696,6 +2078,40 @@ overview_tick(struct output *output)
  		overview_abort();
  		return;
  	}
@@ -1258,7 +1263,7 @@ index 5029a85..bf46d57 100644
  	double time = now();
  	double dt = clamp(time - ov.last_tick, 0, 0.1);
  	ov.last_tick = time;
-@@ -1713,6 +2124,27 @@ overview_tick(struct output *output)
+@@ -1713,6 +2129,27 @@ overview_tick(struct output *output)
  		moving = true;
  	}
  
@@ -1286,7 +1291,7 @@ index 5029a85..bf46d57 100644
  	if (ov.scroll != ov.scroll_target) {
  		ov.scroll = ov.live ? approach(ov.scroll, ov.scroll_target, dt, 16)
  			: ov.scroll_target;
-@@ -2177,7 +2609,8 @@ overview_release(uint32_t time_msec)
+@@ -2177,7 +2614,8 @@ overview_release(uint32_t time_msec)
  		if (hit && hit == card) {
  			choose(hit, part);
  		} else if (!card) {
@@ -1296,7 +1301,7 @@ index 5029a85..bf46d57 100644
  		}
  		return;
  	}
-@@ -2465,3 +2898,65 @@ overview_gesture_end(void)
+@@ -2465,3 +2903,96 @@ overview_gesture_end(void)
  	}
  	redraw();
  }
@@ -1306,7 +1311,9 @@ index 5029a85..bf46d57 100644
 +void
 +overview_gesture_beyond(double amount, double dx, double dy)
 +{
-+	if (ov.state != TRACKING || ov.homing || ov.at_home) {
++	/* Without a GPU (pictures, not live windows) the cards do not follow:
++	 * letting go far enough goes home at once (overview_gesture_home). */
++	if (ov.state != TRACKING || ov.homing || ov.at_home || !ov.live) {
 +		return;
 +	}
 +	ov.beyond = clamp(amount, 0, 1);
@@ -1353,6 +1360,35 @@ index 5029a85..bf46d57 100644
 +		}
 +	}
 +	if (!shown) {
++		return;
++	}
++	bool live = rc.overview_live == LAB_STATE_ENABLED
++		|| (rc.overview_live != LAB_STATE_DISABLED
++			&& !wlr_renderer_is_pixman(server.renderer));
++	if (!live) {
++		/* Without a GPU: no overview drawn for it, the windows go at once,
++		 * minimised as from their own menu; the keyboard with its window. */
++		if (layers_keyboard_is_up()) {
++			osk_restore_view = view_keyboard_room_view();
++			view_keyboard_keep_room();
++		}
++		/* Gathered first: minimising reorders the list of views. */
++		struct wl_array going;
++		wl_array_init(&going);
++		for_each_overview_view(view) {
++			if (view_wanted(view) && !view->minimized) {
++				struct view **slot = wl_array_add(&going, sizeof(*slot));
++				if (slot) {
++					*slot = view;
++				}
++			}
++		}
++		struct view **each;
++		wl_array_for_each(each, &going) {
++			view_minimize(*each, true);
++		}
++		wl_array_release(&going);
++		osk_report_home();
 +		return;
 +	}
 +	struct output *output = server.active_view && output_is_usable(server.active_view->output)
