@@ -678,7 +678,7 @@ index 379033f..f9101bc 100644
  	startup_tick(output);
  
 diff --git a/src/overview.c b/src/overview.c
-index 5029a85..f57a44e 100644
+index 5029a85..1c81f77 100644
 --- a/src/overview.c
 +++ b/src/overview.c
 @@ -3,6 +3,7 @@
@@ -821,7 +821,7 @@ index 5029a85..f57a44e 100644
 +		x = cx - width / 2.0;
 +		y = cy - height / 2.0;
 +		alpha *= (float)(1 - ov.fade);
-+		extras *= (float)(1 - ov.beyond);
++		extras *= (float)(1 - fmax(ov.beyond, ov.fade));
 +	}
  
  	wlr_scene_node_set_position(&card->tree->node, lround(x), lround(y));
@@ -833,9 +833,9 @@ index 5029a85..f57a44e 100644
 -	set_rect_color(ov.dim, (float[4]){ 0, 0, 0, 1 }, (float)(DIM * ov.progress));
 +	/* The home screen comes out from under the dim as the cards go. */
 +	set_rect_color(ov.dim, (float[4]){ 0, 0, 0, 1 },
-+		(float)(DIM * ov.progress * (1 - ov.beyond)));
++		(float)(DIM * ov.progress * (1 - fmax(ov.beyond, ov.fade))));
  	float extras = ov.live ? clamp((ov.progress - 0.4) / 0.6, 0, 1) : ov.progress;
-+	extras *= (float)(1 - ov.beyond);
++	extras *= (float)(1 - fmax(ov.beyond, ov.fade));
  	struct card *card;
  	wl_list_for_each(card, &ov.cards, link) {
  		card_apply(card);
@@ -1169,7 +1169,7 @@ index 5029a85..f57a44e 100644
  
  	seat_focus_override_end(&server.seat, /*restore_focus*/ !chosen);
  	if (chosen) {
-@@ -1619,6 +1955,52 @@ finish(struct view *chosen)
+@@ -1619,6 +1955,47 @@ finish(struct view *chosen)
  	redraw();
  }
  
@@ -1204,11 +1204,6 @@ index 5029a85..f57a44e 100644
 +static void
 +start_homing(void)
 +{
-+	if (!ov.live) {
-+		/* Without a GPU nothing moves that need not: at once. */
-+		leave_home();
-+		return;
-+	}
 +	card_menu_close();
 +	ov.press.down = false;
 +	ov.gesture.pending = false;
@@ -1222,7 +1217,7 @@ index 5029a85..f57a44e 100644
  void
  overview_toggle(bool keyboard)
  {
-@@ -1696,6 +2078,40 @@ overview_tick(struct output *output)
+@@ -1696,6 +2073,40 @@ overview_tick(struct output *output)
  		overview_abort();
  		return;
  	}
@@ -1263,11 +1258,20 @@ index 5029a85..f57a44e 100644
  	double time = now();
  	double dt = clamp(time - ov.last_tick, 0, 0.1);
  	ov.last_tick = time;
-@@ -1713,6 +2129,27 @@ overview_tick(struct output *output)
+@@ -1713,6 +2124,40 @@ overview_tick(struct output *output)
  		moving = true;
  	}
  
-+	if (ov.homing) {
++	if (ov.homing && !ov.live) {
++		/* Without a GPU the pictures only fade, briefly: nothing moves or
++		 * shrinks, but it shows they are going. */
++		ov.fade = approach(ov.fade, 1, dt, 20);
++		if (ov.fade == 1) {
++			leave_home();
++			return;
++		}
++		moving = true;
++	} else if (ov.homing) {
 +		ov.progress = approach(ov.progress, 1, dt, 22);
 +		ov.beyond = approach(ov.beyond, 1, dt, 20);
 +		ov.beyond_y = approach(ov.beyond_y, ov.beyond_y_to, dt, 18);
@@ -1280,6 +1284,10 @@ index 5029a85..f57a44e 100644
 +			return;
 +		}
 +		moving = true;
++	} else if (ov.state != TRACKING && !ov.live && ov.fade > 0) {
++		/* The overview after all (let go below the zone): they come back. */
++		ov.fade = approach(ov.fade, 0, dt, 20);
++		moving = true;
 +	} else if (ov.state != TRACKING && (ov.beyond > 0 || ov.beyond_x != 0 || ov.beyond_y != 0)) {
 +		/* The overview after all: the cards grow back into their places. */
 +		ov.beyond = approach(ov.beyond, 0, dt, 16);
@@ -1291,7 +1299,7 @@ index 5029a85..f57a44e 100644
  	if (ov.scroll != ov.scroll_target) {
  		ov.scroll = ov.live ? approach(ov.scroll, ov.scroll_target, dt, 16)
  			: ov.scroll_target;
-@@ -2177,7 +2614,8 @@ overview_release(uint32_t time_msec)
+@@ -2177,7 +2622,8 @@ overview_release(uint32_t time_msec)
  		if (hit && hit == card) {
  			choose(hit, part);
  		} else if (!card) {
@@ -1301,7 +1309,7 @@ index 5029a85..f57a44e 100644
  		}
  		return;
  	}
-@@ -2465,3 +2903,96 @@ overview_gesture_end(void)
+@@ -2465,3 +2911,102 @@ overview_gesture_end(void)
  	}
  	redraw();
  }
@@ -1311,9 +1319,15 @@ index 5029a85..f57a44e 100644
 +void
 +overview_gesture_beyond(double amount, double dx, double dy)
 +{
-+	/* Without a GPU (pictures, not live windows) the cards do not follow:
-+	 * letting go far enough goes home at once (overview_gesture_home). */
-+	if (ov.state != TRACKING || ov.homing || ov.at_home || !ov.live) {
++	if (ov.state != TRACKING || ov.homing || ov.at_home) {
++		return;
++	}
++	if (!ov.live) {
++		/* Without a GPU (pictures, not live windows) nothing moves: in
++		 * the zone where letting go goes home, the cards fade with the
++		 * finger instead, so it shows what letting go will do. */
++		ov.fade = amount > 0 ? 0.35 + 0.5 * clamp(amount, 0, 1) : 0;
++		redraw();
 +		return;
 +	}
 +	ov.beyond = clamp(amount, 0, 1);

@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 0.20.2-16
+
+- Without a GPU, swiping on into the zone where letting go goes home fades
+  the windows with the finger, so it shows beforehand that letting go goes
+  home; back below the zone they come back, and let go there they finish
+  fading with the overview's dimming. Still nothing moves or shrinks.
+
 ### labwc 0.20.2-15
 
 - Without a GPU (the software desktop) the swipe up from the bottom still
