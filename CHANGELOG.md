@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omacam 0.1.0-1
+
+- Camera, the camera app on Qt (the live picture of the device's cameras,
+  a shutter that saves full-size photos to Pictures, front/back and 1×/2×),
+  is in [orchard] for every board, from its first release, 0.1.0. It
+  follows Camera's releases.
+
 ### omaweb 0.1.0-1
 
 - Omaweb, a very light browser for the low-spec devices, the boards where
