@@ -1,0 +1,81 @@
+pkgname=wgpu-native
+_commit=f16f716698899ebfcc3f703722fabd85543318a7
+_headers=7d3186c3dd2c708703524027b46b8703534ab3cc
+_core=27.0.3
+_hal=27.0.4
+pkgver=27.0.4.1
+pkgrel=1
+pkgdesc='Native WebGPU library with Vulkan, WGSL and DMA-BUF canvas interop'
+arch=('aarch64' 'armv7h')
+url='https://github.com/gfx-rs/wgpu-native'
+license=('MIT OR Apache-2.0' 'BSD-3-Clause')
+depends=('glibc' 'libgcc' 'vulkan-icd-loader')
+makedepends=('rust' 'cargo' 'clang')
+options=('!lto' '!debug')
+_patches=(0001-wgpu-hal-dmabuf-sync-extensions.patch
+          0002-wgpu-dmabuf-c-api.patch
+          0003-webgpu-validation-and-initialization.patch)
+source=("wgpu-native-${_commit}.tar.gz::https://codeload.github.com/gfx-rs/wgpu-native/tar.gz/${_commit}"
+        "webgpu-headers-${_headers}.tar.gz::https://codeload.github.com/webgpu-native/webgpu-headers/tar.gz/${_headers}"
+        "https://static.crates.io/crates/wgpu-core/wgpu-core-${_core}.crate"
+        "https://static.crates.io/crates/wgpu-hal/wgpu-hal-${_hal}.crate"
+        "${_patches[@]}")
+sha256sums=('414a4acdadf0d7e1a8cf08c5c433c8a40ffde38f6b2e8fcf610a78c76c5dff0b'
+            'c9f0e1738491ece444675a261277d73562b98bcf9c759fe76dd5692ee193c191'
+            '27a75de515543b1897b26119f93731b385a19aea165a1ec5f0e3acecc229cae7'
+            '5b21cb61c57ee198bc4aff71aeadff4cbb80b927beb912506af9c780d64313ce'
+            '530e0ba0df8cf2545f256c67948a3ef82b66a513c65c8be0ad8f3d379bfcdea1'
+            '00561c9ae57ddcc4ff1a1fe817a70545e0df0154083b08a2e11716ab7d2035a4'
+            'b66242378c139dcb19efe6d421d6b77ee60534fb6a8279fc9776ae3413917a5f')
+
+prepare() {
+  cd "wgpu-native-${_commit}"
+  mkdir -p ffi/webgpu-headers vendor
+  cp "../webgpu-headers-${_headers}/webgpu.h" ffi/webgpu-headers/
+  mv "../wgpu-core-${_core}" vendor/wgpu-core
+  mv "../wgpu-hal-${_hal}" vendor/wgpu-hal
+  local change
+  for change in "${_patches[@]}"; do
+    patch --batch --fuzz=0 -p1 -i "${srcdir}/${change}"
+  done
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "wgpu-native-${_commit}"
+  export CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=thin
+  export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_STRIP=symbols
+  export CARGO_PROFILE_RELEASE_PANIC=abort
+  # Apply the SONAME to the cdylib alone, never to build scripts or proc macros.
+  cargo rustc --release --frozen --no-default-features --features wgsl,vulkan -- \
+    -C link-arg=-Wl,-soname,libwgpu_native.so.0
+}
+
+check() {
+  cd "wgpu-native-${_commit}"
+  ln -sf libwgpu_native.so target/release/libwgpu_native.so.0
+  cc -std=c11 -Wall -Werror -Iffi -Iffi/webgpu-headers "${startdir}/smoke-dmabuf.c" -ldl -o smoke-dmabuf
+  LD_LIBRARY_PATH="$PWD/target/release" ./smoke-dmabuf
+}
+
+package() {
+  cd "wgpu-native-${_commit}"
+  install -Dm755 target/release/libwgpu_native.so "${pkgdir}/usr/lib/libwgpu_native.so.27"
+  ln -s libwgpu_native.so.27 "${pkgdir}/usr/lib/libwgpu_native.so.0"
+  ln -s libwgpu_native.so.0 "${pkgdir}/usr/lib/libwgpu_native.so"
+  install -Dm644 -t "${pkgdir}/usr/include/wgpu-native" ffi/{webgpu-headers/webgpu.h,wgpu.h,wgpu_dmabuf.h}
+  install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}" LICENSE.{APACHE,MIT}
+  install -Dm644 "../webgpu-headers-${_headers}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE.headers"
+  install -d "${pkgdir}/usr/lib/pkgconfig"
+  cat > "${pkgdir}/usr/lib/pkgconfig/wgpu-native.pc" <<PC
+prefix=/usr
+libdir=\${prefix}/lib
+includedir=\${prefix}/include/wgpu-native
+
+Name: wgpu-native
+Description: Native WebGPU library
+Version: ${pkgver}
+Libs: -L\${libdir} -lwgpu_native
+Cflags: -I\${includedir}
+PC
+}
