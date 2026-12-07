@@ -8,7 +8,10 @@
 #
 # Packages go up first and the index last; packages no pin names any more go
 # after the new index is up. A run whose index equals the published one
-# changes nothing.
+# changes nothing, and when the published index already lists exactly the
+# pinned files and checksums, nothing is downloaded at all: a push that moves
+# no iOS pin makes no download. A change to the index's layout alone
+# (tools/iosrepo index) republishes with ORCHARD_IOS_FORCE=1.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
@@ -21,10 +24,16 @@ mapfile -t rows < <(python3 "$repo/tools/iosrepo" wanted)
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/new" "$work/old"
+if gh release download "$tag" --pattern Packages --dir "$work/old" 2>/dev/null \
+   && [[ ${ORCHARD_IOS_FORCE:-} != 1 ]] && python3 "$repo/tools/iosrepo" current "$work/old/Packages"; then
+  echo "$tag is current: it lists every pinned package with its checksum."
+  exit 0
+fi
 keep=()
 for row in "${rows[@]}"; do
   read -r _arch file url sha256 <<< "$row"
-  curl -fsSL --retry 3 --max-time 300 -o "$work/new/$file" "$url"
+  # Every error retried, a dropped connection (curl 56) included.
+  curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --max-time 300 -o "$work/new/$file" "$url"
   echo "$sha256  $work/new/$file" | sha256sum -c --quiet - || { echo "$file does not match its pinned checksum" >&2; exit 1; }
   keep+=("$file")
 done
@@ -38,7 +47,6 @@ if ! gh release view "$tag" >/dev/null 2>&1; then
 
 See the README."
 fi
-gh release download "$tag" --pattern Packages --dir "$work/old" 2>/dev/null || true
 if [[ -f $work/old/Packages ]] && cmp -s "$work/old/Packages" "$work/new/Packages"; then
   echo "$tag is current."
   exit 0

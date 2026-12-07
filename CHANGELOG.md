@@ -18,6 +18,40 @@ to `main` publishes every changed version at once, so when merging, rename
   Firefox is too heavy to be usable, is in [orchard] for every board, from
   its first release, 0.1.0. It follows Omaweb's releases.
 
+### labwc 0.20.2-16
+
+- Without a GPU, swiping on into the zone where letting go goes home fades
+  the windows with the finger, so it shows beforehand that letting go goes
+  home; back below the zone they come back, and let go there they finish
+  fading with the overview's dimming. Still nothing moves or shrinks.
+
+### labwc 0.20.2-15
+
+- Without a GPU (the software desktop) the swipe up from the bottom still
+  goes on to the home screen: let go far up and the windows go at once,
+  without the shrinking animation the processor would have to draw. Home
+  and a tap beside the windows in the overview do the same.
+
+### labwc 0.20.2-14
+
+- A swipe up from the bottom goes on through the overview to the home
+  screen: swiped on, the windows keep shrinking, gather in one stack that
+  follows the finger, and let go there they fly away and are minimised,
+  leaving the home screen. The Home button plays the same movement in one
+  go (`labwc --home`); so does a tap beside the windows in the overview.
+  Swiped up on the home screen itself, the swipe ends in the overview.
+- On a phone the overview has the most recently used window on the right,
+  as on an iPhone, and opens on it.
+- The on-screen keyboard is part of the window it types into: only that
+  window makes room for it, and switching windows no longer resizes any
+  of them. The keyboard shows in its window's card in the overview, goes
+  away when another window is chosen or on the home screen, and comes back
+  with its window. Nothing behind a window shows through while the keyboard
+  slides away, and moving a window or bringing one back from the overview
+  no longer opens the keyboard.
+
+## 2026-12-07
+
 ### omarchy-a 0.4.10-6
 
 - gum and yay are installed with Omarchy A on every tablet, ARMv7 included,
@@ -38,7 +72,7 @@ to `main` publishes every changed version at once, so when merging, rename
   Resize APFS installs from it with the existing jailbreak, from Resize
   APFS's first release with packages on.
 
-### mesa 1:27.0.0.7-2
+### mesa 1:27.0.0.8-1
 
 - The 32-bit iPads and iPhones (A5, A5X, A6) get Orchard's Mesa too, with
   the SGX543 GPU's own OpenGL ES driver: where the board's GPU firmware is
