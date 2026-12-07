@@ -48,5 +48,10 @@ case "$arch" in
   alpine-armv7) platform=linux/arm/v7; wrap=(linux32) ;;
   *) echo "ci/container: unknown architecture $arch" >&2; exit 2 ;;
 esac
+# Under ARM32 emulation the process already reports armv7l, and linux32
+# cannot set its personality. Keep linux32 for native AArch64 kernels.
+if (( ${#wrap[@]} )) && [[ $("$engine" run --rm --platform "$platform" "$image" uname -m) == armv7l ]]; then
+  wrap=()
+fi
 exec "$engine" run --rm --platform "$platform" -e ORCHARD_ARCH="${arch#alpine-}" -e RANK_MIRRORS_ARCH="$arch" \
   "${options[@]}" "$image" "${wrap[@]}" "$@"

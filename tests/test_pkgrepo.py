@@ -40,7 +40,7 @@ class Recipes(unittest.TestCase):
             self.assertTrue(pkgrepo.recipe(name)['version'].startswith('1:'), name)
 
     def test_architectures(self):
-        self.assertEqual(pkgrepo.recipe('mesa')['arch'], ['aarch64'])
+        self.assertEqual(pkgrepo.recipe('mesa')['arch'], ['aarch64', 'armv7h'])
         self.assertEqual(pkgrepo.recipe('omacalc')['arch'], ['armv7h'])
         self.assertEqual(pkgrepo.recipe('labwc')['arch'], ['aarch64', 'armv7h'])
 
@@ -148,7 +148,7 @@ class Plan(unittest.TestCase):
         result = self.plan({})
         builds = {(b['package'], b['base'], b['arch']) for b in pkgrepo.json.loads(result['matrix'])['include']}
         self.assertIn(('mesa', 'arch', 'aarch64'), builds)
-        self.assertNotIn(('mesa', 'arch', 'armv7h'), builds)
+        self.assertIn(('mesa', 'arch', 'armv7h'), builds)
         self.assertIn(('omacalc', 'arch', 'armv7h'), builds)
         self.assertNotIn(('omacalc', 'arch', 'aarch64'), builds)
         self.assertNotIn(('mesa', 'alpine', 'aarch64'), builds)
