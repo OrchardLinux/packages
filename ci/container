@@ -9,7 +9,8 @@
 # minimal-linux builds on). aarch64 is a pinned image. armv7h is Arch Linux
 # ARM's official root archive of one dated build (the copy omarchy-a keeps in
 # its releases, which verified its signature), imported once per host. 32-bit
-# containers run in the 64-bit kernel's 32-bit mode: no emulation. Inside,
+# containers run in the 64-bit kernel's 32-bit mode where the CPU has one, else
+# under qemu-arm (below). In the 32-bit mode,
 # `uname -m` then says armv8l, so the scripts in this directory name the
 # architecture themselves (ORCHARD_ARCH, without the base).
 #
@@ -48,10 +49,38 @@ case "$arch" in
   alpine-armv7) platform=linux/arm/v7; wrap=(linux32) ;;
   *) echo "ci/container: unknown architecture $arch" >&2; exit 2 ;;
 esac
+# Not every arm64 CPU runs 32-bit code: some of GitHub's ubuntu-24.04-arm
+# runners have no AArch32, and there every 32-bit binary fails with "exec
+# format error". There the kernel gets qemu-arm for 32-bit ARM binaries,
+# registered with binfmt_misc's F flag so that it serves containers too.
+register_qemu_arm() {
+  local entry=/proc/sys/fs/binfmt_misc/qemu-arm qemu=/usr/bin/qemu-arm-static
+  if [[ $(uname -s) != Linux ]] || ! sudo -n true 2>/dev/null; then
+    echo "ci/container: this host cannot run 32-bit ARM code; register qemu-arm (binfmt_misc) first" >&2
+    exit 1
+  fi
+  echo "ci/container: this host cannot run 32-bit ARM code; running $arch under qemu-arm" >&2
+  if [[ ! -x $qemu ]]; then
+    sudo -n apt-get -qq update >/dev/null
+    sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -qq install -y --no-install-recommends qemu-user-static >/dev/null
+  fi
+  [[ -d /proc/sys/fs/binfmt_misc ]] && [[ -e /proc/sys/fs/binfmt_misc/register ]] ||
+    sudo -n mount -t binfmt_misc binfmt_misc /proc/sys/fs/binfmt_misc
+  [[ ! -e $entry ]] || echo -1 | sudo -n tee "$entry" >/dev/null
+  # qemu's own magic and mask for 32-bit little-endian ARM executables (qemu-binfmt-conf.sh).
+  printf '%s' ':qemu-arm:M::\x7fELF\x01\x01\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00\x02\x00\x28\x00:\xff\xff\xff\xff\xff\xff\xff\x00\xff\xff\xff\xff\xff\xff\xff\xff\xfe\xff\xff\xff:'"$qemu"':F' |
+    sudo -n tee /proc/sys/fs/binfmt_misc/register >/dev/null
+}
 # Under ARM32 emulation the process already reports armv7l, and linux32
 # cannot set its personality. Keep linux32 for native AArch64 kernels.
-if (( ${#wrap[@]} )) && [[ $("$engine" run --rm --platform "$platform" "$image" uname -m) == armv7l ]]; then
-  wrap=()
+if (( ${#wrap[@]} )); then
+  if ! machine=$("$engine" run --rm --platform "$platform" "$image" uname -m 2>&1); then
+    [[ $machine == *[Ee]"xec format error"* ]] || { echo "$machine" >&2; exit 1; }
+    register_qemu_arm
+    machine=$("$engine" run --rm --platform "$platform" "$image" uname -m)
+  fi
+  machine=${machine##*$'\n'}  # after what a first pull of the image printed
+  [[ $machine != armv7l ]] || wrap=()
 fi
 exec "$engine" run --rm --platform "$platform" -e ORCHARD_ARCH="${arch#alpine-}" -e RANK_MIRRORS_ARCH="$arch" \
   "${options[@]}" "$image" "${wrap[@]}" "$@"
