@@ -1,0 +1,28 @@
+# ARMv7 build of upstream Omarchy's theme wallpapers, which omarchy-a's themes
+# take their backgrounds from (/usr/share/omarchy/themes/<theme>/backgrounds/).
+# 64-bit tablets take omarchy-themes-backgrounds from upstream Omarchy's
+# repository, which has no ARMv7 repository. The same files, installed as
+# upstream's package installs them: every <theme>/<file> of the release.
+# tools/pkgrepo bump writes _commit, pkgver, pkgrel and the archive's checksum
+# when the repository tags a release (see ../source.json).
+
+pkgname=omarchy-themes-backgrounds
+_commit=9296ce85bd77913e15ec20176d72e6d57d698295
+pkgver=2026.12.01
+pkgrel=1
+pkgdesc='Background stills for the Omarchy themes'
+arch=('armv7h')
+url='https://github.com/omacom/omarchy-themes-backgrounds'
+license=('MIT')
+source=("omarchy-themes-backgrounds-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('3ff444c75b86e9305912bf62104c8f2350716240e36abc6fa6d6028262d4d473')
+
+package() {
+  cd "omarchy-themes-backgrounds-${_commit}"
+  local file
+  for file in */*; do
+    [[ -f $file ]] || continue
+    install -Dm644 "$file" "${pkgdir}/usr/share/omarchy/themes/${file%%/*}/backgrounds/${file#*/}"
+  done
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}
