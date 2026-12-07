@@ -1,13 +1,11 @@
 # Camera for Omarchy A (the omacam command), from OrchardLinux/camera, which
 # keeps this recipe (pkgbuild/packages-recipe) and builds it from each of its
-# commits with this repository's builder. It follows camera's releases: until
-# the first one, source.json pins no tag and nothing is built or published
-# here; the pinned commit is what local image builds (orchard build
-# --packages) take. tools/pkgrepo bump writes _commit, pkgver, pkgrel and the
-# archive's checksum when a release moves it (../source.json).
+# commits with this repository's builder. It follows camera's releases
+# (source.json's tag): tools/pkgrepo bump writes _commit, pkgver, pkgrel and
+# the archive's checksum when a new release moves it.
 
 pkgname=omacam
-_commit=29d5bb69731665cbada0454396eda4112088bee1
+_commit=994aa8436f8e737e60624ede1fd1ff6e366a57ab
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Camera for Omarchy A: the live picture of the device's cameras, and photos (Qt Quick, Qt Multimedia)"
@@ -19,7 +17,7 @@ depends=('qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' '
 makedepends=('cmake' 'ninja')
 optdepends=('xdg-utils: open photos in the image viewer')
 source=("camera-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('aec72c79f0526677cc2dfacd6356cd4be4722b2de7cd3e82efae10409167073f')
+sha256sums=('49b0707bc08bd8c9c0936c61026d02828a8055eb8be2bb8a48cd97c9cb3b2717')
 
 build() {
     cmake -S "camera-${_commit}" -B build -G Ninja \
