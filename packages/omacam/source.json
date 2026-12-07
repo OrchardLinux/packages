@@ -2,10 +2,10 @@
   "repository": "OrchardLinux/camera",
   "version_file": "CMakeLists.txt",
   "version_pattern": "^project\\(omacam VERSION ([0-9.]+)",
-  "commit": "994aa8436f8e737e60624ede1fd1ff6e366a57ab",
-  "url": "https://github.com/OrchardLinux/camera/archive/994aa8436f8e737e60624ede1fd1ff6e366a57ab.tar.gz",
-  "sha256": "49b0707bc08bd8c9c0936c61026d02828a8055eb8be2bb8a48cd97c9cb3b2717",
-  "track": "releases",
-  "tag": "v0.1.0",
-  "version": "0.1.0"
+  "commit": "35a221b8167e47d73a5ae53abc95a1b36e4821f6",
+  "url": "https://github.com/OrchardLinux/camera/archive/35a221b8167e47d73a5ae53abc95a1b36e4821f6.tar.gz",
+  "sha256": "e21b96e9b0d190a10badefd63f67d43faf13b5c9313b4374c29055dfed26a49f",
+  "tag": "v0.1.1",
+  "version": "0.1.1",
+  "track": "releases"
 }
