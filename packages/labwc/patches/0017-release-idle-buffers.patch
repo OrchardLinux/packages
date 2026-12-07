@@ -15,18 +15,27 @@ an output has drawn no frame for a second, keep the buffer on screen and
 one spare and drop the others. A frame that needs more allocates them
 again.
 
+Only a frame labwc drew restarts that second. A frame event that commits
+nothing, or one that shows a client's buffer directly, does not: a client
+that asks for frames more than once a second would otherwise keep the
+idle buffers for as long as it runs.
+
+Each release is logged at the level labwc prints by default, and so is
+the first time an output's timer fires, with the number of buffers and
+how many are in use.
+
 Assisted-by: LLM
 ---
- docs/labwc-config.5.scd | 10 +++++++
- docs/rc.xml.all         |  1 +
- include/config/rcxml.h  |  1 +
- include/output.h        |  2 ++
- src/config/rcxml.c      |  3 ++
- src/output.c            | 65 ++++++++++++++++++++++++++++++++++++-----
- 6 files changed, 74 insertions(+), 8 deletions(-)
+ docs/labwc-config.5.scd |  12 ++++++
+ docs/rc.xml.all         |   1 +
+ include/config/rcxml.h  |   1 +
+ include/output.h        |   4 ++
+ src/config/rcxml.c      |   3 ++
+ src/output.c            | 102 +++++++++++++++++++++++++++++++++++++++++-------
+ 6 files changed, 108 insertions(+), 15 deletions(-)
 
 diff --git a/docs/labwc-config.5.scd b/docs/labwc-config.5.scd
-index 615d2d9..4b26a1c 100644
+index 615d2d9..8d55b2c 100644
 --- a/docs/labwc-config.5.scd
 +++ b/docs/labwc-config.5.scd
 @@ -181,6 +181,7 @@ this is for compatibility with Openbox.
@@ -37,7 +46,7 @@ index 615d2d9..4b26a1c 100644
    <promptCommand>[see details below]</promptCommand>
    <errorCommand>[see details below]</errorCommand>
  </core>
-@@ -286,6 +287,15 @@ this is for compatibility with Openbox.
+@@ -286,6 +287,17 @@ this is for compatibility with Openbox.
  	which costs one slower frame. This lowers memory use on devices that
  	share RAM with the GPU. Default is no.
  
@@ -47,8 +56,10 @@ index 615d2d9..4b26a1c 100644
 +	on screen and one to draw into, but the output keeps every buffer it
 +	ever needed at once, up to four full-screen ones (a rotation's
 +	crossfade holds one more while it lasts). A frame that needs more
-+	allocates them again. This lowers memory use on devices that share
-+	RAM with the GPU. Default is no.
++	allocates them again. A frame that shows a client's buffer directly
++	is not drawn by labwc and does not count. Each release is logged.
++	This lowers memory use on devices that share RAM with the GPU.
++	Default is no.
 +
  *<core><promptCommand>*
  	Set command to be invoked for an action prompt (*<action><prompt>*)
@@ -78,15 +89,17 @@ index 1736091..3f0a036 100644
  	char *handover_dir;
  	bool startup_signal;
 diff --git a/include/output.h b/include/output.h
-index 9aa74e1..1f17e99 100644
+index 9aa74e1..9fc8f74 100644
 --- a/include/output.h
 +++ b/include/output.h
-@@ -55,6 +55,8 @@ struct output {
+@@ -55,6 +55,10 @@ struct output {
  
  	/* Consecutive frames scanned out directly (releaseBuffersOnScanout) */
  	uint32_t scanout_frames;
 +	/* Fires when the output has drawn nothing for a while (releaseIdleBuffers) */
 +	struct wl_event_source *idle_release_timer;
++	/* The timer has fired once: its first reading is logged for all to see */
++	bool idle_release_seen;
  };
  
  #undef LAB_NR_LAYERS
@@ -112,53 +125,73 @@ index cc5c50f..55a668a 100644
  	rc.overview_swipe = false;
  
 diff --git a/src/output.c b/src/output.c
-index 92e4af1..98d03d9 100644
+index 92e4af1..0f08064 100644
 --- a/src/output.c
 +++ b/src/output.c
-@@ -944,8 +944,9 @@ startup_tick(struct output *output)
+@@ -944,26 +944,43 @@ startup_tick(struct output *output)
   */
  #define SCANOUT_RELEASE_FRAMES 30
  
-+/* Drop the swapchain buffers nobody holds, keeping @spare of them. */
++/*
++ * Drop the swapchain buffers nobody holds, keeping @spare of them.
++ *
++ * Labwc prints only errors unless it was started with -V. A release is rare
++ * (after a rotation or a burst that needed more buffers), and whether it
++ * happened is what a memory reading needs to know, so it is said at that
++ * level. So is @announce: the first time an output gets here.
++ */
  static void
 -output_release_idle_buffers(struct output *output)
-+output_release_idle_buffers(struct output *output, int spare, const char *when)
++output_release_idle_buffers(struct output *output, int spare, const char *when,
++		bool announce)
  {
  	struct wlr_swapchain *swapchain = output->wlr_output->swapchain;
- 	if (!swapchain) {
-@@ -954,15 +955,20 @@ output_release_idle_buffers(struct output *output)
- 	int released = 0;
- 	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
+-	if (!swapchain) {
+-		return;
+-	}
+-	int released = 0;
+-	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
++	int buffers = 0, held = 0, released = 0;
++	for (size_t i = 0; swapchain && i < WLR_SWAPCHAIN_CAP; i++) {
  		struct wlr_swapchain_slot *slot = &swapchain->slots[i];
 -		if (slot->buffer && !slot->acquired) {
 -			wlr_buffer_drop(slot->buffer);
 -			slot->buffer = NULL;
 -			released++;
-+		if (!slot->buffer || slot->acquired) {
++		if (!slot->buffer) {
++			continue;
+ 		}
++		buffers++;
++		if (slot->acquired) {
++			held++;
 +			continue;
 +		}
 +		if (spare > 0) {
 +			spare--;
 +			continue;
- 		}
++		}
 +		wlr_buffer_drop(slot->buffer);
 +		slot->buffer = NULL;
 +		released++;
  	}
- 	if (released) {
+-	if (released) {
 -		wlr_log(WLR_INFO, "released %d idle buffers of output %s "
 -			"during direct scanout", released, output->wlr_output->name);
-+		wlr_log(WLR_INFO, "released %d idle buffers of output %s %s",
-+			released, output->wlr_output->name, when);
- 	}
+-	}
++	wlr_log(released || announce ? WLR_ERROR : WLR_INFO,
++		"output %s %s: released %d of %d buffers (%d in use, %s)",
++		output->wlr_output->name, when, released, buffers, held,
++		output->scene_output->WLR_PRIVATE.prev_scanout
++			? "direct scanout" : "composited");
  }
  
-@@ -976,8 +982,46 @@ output_track_scanout(struct output *output)
+ static void
+@@ -976,8 +993,54 @@ output_track_scanout(struct output *output)
  	}
  	if (output->scanout_frames < SCANOUT_RELEASE_FRAMES
  			&& ++output->scanout_frames == SCANOUT_RELEASE_FRAMES) {
 -		output_release_idle_buffers(output);
-+		output_release_idle_buffers(output, 0, "during direct scanout");
++		output_release_idle_buffers(output, 0, "during direct scanout", false);
 +	}
 +}
 +
@@ -171,6 +204,12 @@ index 92e4af1..98d03d9 100644
 + * Once the output has drawn nothing for IDLE_RELEASE_MS, keep the buffer on
 + * screen and one spare and drop the rest; a frame that needs more allocates
 + * them again.
++ *
++ * Only a frame labwc drew counts: one that took a swapchain buffer. A frame
++ * event that commits nothing, or one that shows a client's buffer directly,
++ * leaves the timer running. Otherwise a client that asks for frames more
++ * than once a second (a lock screen's clock, a video scanned out directly)
++ * would keep the idle buffers for as long as it runs.
 + */
 +#define IDLE_RELEASE_MS 1000
 +
@@ -179,7 +218,9 @@ index 92e4af1..98d03d9 100644
 +{
 +	struct output *output = data;
 +	if (rc.release_idle_buffers && output_is_usable(output)) {
-+		output_release_idle_buffers(output, 1, "while idle");
++		output_release_idle_buffers(output, 1, "while idle",
++			!output->idle_release_seen);
++		output->idle_release_seen = true;
  	}
 +	return 0;
 +}
@@ -201,15 +242,21 @@ index 92e4af1..98d03d9 100644
  }
  
  static void
-@@ -1021,6 +1065,7 @@ handle_output_frame(struct wl_listener *listener, void *data)
+@@ -1019,8 +1082,13 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 		return;
+ 	}
  
++	uint32_t commit_seq = output->wlr_output->commit_seq;
  	lab_wlr_scene_output_commit(scene_output, pending);
  	output_track_scanout(output);
-+	output_arm_idle_release(output);
++	if (output->wlr_output->commit_seq != commit_seq
++			&& !scene_output->WLR_PRIVATE.prev_scanout) {
++		output_arm_idle_release(output);
++	}
  
  	struct timespec now = { 0 };
  	clock_gettime(CLOCK_MONOTONIC, &now);
-@@ -1058,6 +1103,10 @@ handle_output_destroy(struct wl_listener *listener, void *data)
+@@ -1058,6 +1126,10 @@ handle_output_destroy(struct wl_listener *listener, void *data)
  	wl_list_remove(&output->destroy.link);
  	wl_list_remove(&output->request_state.link);
  	wl_list_remove(&output->rotation_commit.link);

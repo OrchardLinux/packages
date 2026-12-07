@@ -20,7 +20,7 @@ pkgname=labwc
 _commit=97f28877a343e062f3178d201f0248cd9c2610cf
 epoch=1
 pkgver=0.20.2
-pkgrel=19
+pkgrel=20
 pkgdesc='stacking wayland compositor with look and feel from openbox, with OrchardLinux tablet patches'
 url="https://github.com/labwc/labwc"
 arch=('aarch64' 'armv7h')
@@ -96,7 +96,7 @@ sha256sums=('022676dbcbf6b6206b97d7bac8a339c8a0203e3e99693107c15b5a6183e4b0ea'
             '5bdbbff279498db65ffe86d33793de634723dd80da79fa2c6ed75330325e08cb'
             'e7c55db3cbf7116aa9fd9af1481e79cc5027e6004c1b454aed2ac4cc4a0afb58'
             '275b42f43ba884e9a00a76ef7f4c01ac86a3349baf2c79f9c2b0563fb95debf7'
-            '46a7fe8d9efe02f24e05959beaaef3f558232e52297493f05bda26dceceee2fc')
+            '9703e104d860a5b4c4de01825a987486c214d0d72b6ecd2119fa153e5ea5ffc3')
 
 prepare() {
   local patch
