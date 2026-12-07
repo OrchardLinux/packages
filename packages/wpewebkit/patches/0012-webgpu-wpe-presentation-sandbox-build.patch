@@ -1,0 +1,1499 @@
+From 1e5fc76b6c031d10dd7f9e34ceb981d61c6ad178 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:32:45 +0100
+Subject: [PATCH] Present WPE WebGPU canvases with fenced DMA-BUFs in a
+ sandboxed GPU process
+
+Assisted-by: LLM
+---
+ Source/WTF/wtf/PlatformHave.h                 |   3 +-
+ .../wgpu/WebGPUWgpuCompositorIntegration.cpp  | 271 ++++++++++++++++++
+ .../wgpu/WebGPUWgpuCompositorIntegration.h    |  50 ++++
+ .../wgpu/WebGPUWgpuPresentationContext.cpp    |  51 ++++
+ .../wgpu/WebGPUWgpuPresentationContext.h      |  34 +++
+ .../InternalAPI/WebGPUCompositorIntegration.h |   5 +
+ Source/WebCore/PlatformWPE.cmake              |   5 +
+ Source/WebCore/Sources.txt                    |  31 --
+ Source/WebCore/SourcesCocoa.txt               |  32 +++
+ Source/WebCore/SourcesWPE.txt                 |  31 ++
+ .../WebCore/html/canvas/GPUCanvasContext.cpp  |  14 +-
+ .../html/canvas/GPUCanvasContextGBM.cpp       | 190 ++++++++++++
+ .../WebCore/html/canvas/GPUCanvasContextGBM.h |  58 ++++
+ Source/WebCore/page/ChromeClient.cpp          |  11 +
+ Source/WebCore/page/ChromeClient.h            |   2 +-
+ ...ayerContentsDisplayDelegateCoordinated.cpp |   4 +-
+ ...sLayerContentsDisplayDelegateCoordinated.h |   1 +
+ .../GPUProcess/graphics/Model/MeshImpl.h      |   2 +-
+ .../graphics/WebGPU/RemoteBuffer.cpp          |  13 +-
+ .../WebGPU/RemoteCompositorIntegration.cpp    |  30 ++
+ .../WebGPU/RemoteCompositorIntegration.h      |  12 +-
+ .../RemoteCompositorIntegration.messages.in   |   7 +
+ .../WebKit/UIProcess/GPU/GPUProcessProxy.cpp  |   8 +
+ .../Launcher/glib/BubblewrapLauncher.cpp      |  33 ++-
+ .../GPU/graphics/WebGPU/RemoteBufferProxy.cpp |  11 +-
+ .../RemoteCompositorIntegrationProxy.cpp      |  40 +++
+ .../WebGPU/RemoteCompositorIntegrationProxy.h |   3 +
+ .../WebGPU/RemotePresentationContextProxy.cpp |  25 +-
+ Source/cmake/OptionsWPE.cmake                 |   3 +
+ 29 files changed, 915 insertions(+), 65 deletions(-)
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.h
+ create mode 100644 Source/WebCore/html/canvas/GPUCanvasContextGBM.cpp
+ create mode 100644 Source/WebCore/html/canvas/GPUCanvasContextGBM.h
+
+diff --git a/Source/WTF/wtf/PlatformHave.h b/Source/WTF/wtf/PlatformHave.h
+index 2776e4f..12c9f72 100644
+--- a/Source/WTF/wtf/PlatformHave.h
++++ b/Source/WTF/wtf/PlatformHave.h
+@@ -995,7 +995,8 @@
+ #define HAVE_CORE_LOCATION 1
+ #endif
+ 
+-#if PLATFORM(COCOA)
++// PlatformHave precedes PlatformUse in Platform.h.
++#if PLATFORM(COCOA) || (defined(USE_WGPU_NATIVE) && USE_WGPU_NATIVE)
+ #define HAVE_WEBGPU_IMPLEMENTATION 1
+ // FIXME: PlatformHave.h should not depend or defined ENABLE macros.
+ #if !defined(ENABLE_WEBGPU_SWIFT)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.cpp
+new file mode 100644
+index 0000000..2ea5a62
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.cpp
+@@ -0,0 +1,271 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuCompositorIntegration.h"
++
++#include "GraphicsContext.h"
++#include "ImageBuffer.h"
++#include "NativeImage.h"
++#include "WebGPUWgpuConvert.h"
++#include "WebGPUWgpuTexture.h"
++#include <skia/core/SkImage.h>
++#include <skia/core/SkPixmap.h>
++#include <wtf/CheckedArithmetic.h>
++#include <wtf/ThreadSafeRefCounted.h>
++
++namespace WebCore::WebGPU {
++
++Ref<CompositorIntegrationWgpu> CompositorIntegrationWgpu::create(GPUWgpu&)
++{
++    return adoptRef(*new CompositorIntegrationWgpu);
++}
++
++bool CompositorIntegrationWgpu::configure(const CanvasConfiguration& configuration)
++{
++    unconfigure();
++    m_device = static_cast<DeviceWgpu&>(configuration.device.get());
++    m_configuration = configuration;
++    return true;
++}
++
++void CompositorIntegrationWgpu::unconfigure()
++{
++    m_frames.clear();
++    m_configuration.reset();
++    m_device = nullptr;
++    m_extent = { };
++}
++
++Vector<DMABufBufferAttributes> CompositorIntegrationWgpu::recreateRenderBuffers(int width, int height, unsigned count, Device& device)
++{
++    m_frames.clear();
++    if (!m_configuration || m_device.get() != &device || !m_device->isValid() || width <= 0 || height <= 0 || !count || count > 3)
++        return { };
++
++    auto maxDimension = m_device->limits().maxTextureDimension2D();
++    if (static_cast<unsigned>(width) > maxDimension || static_cast<unsigned>(height) > maxDimension)
++        return { };
++
++    const auto& config = *m_configuration;
++    auto format = ConvertToWgpu::convert(config.format);
++    if (format != WGPUTextureFormat_BGRA8Unorm && format != WGPUTextureFormat_RGBA8Unorm && format != WGPUTextureFormat_RGBA16Float)
++        return { };
++    for (auto viewFormat : config.viewFormats) {
++        if (viewFormat != config.format && !(config.format == TextureFormat::Bgra8unorm && viewFormat == TextureFormat::Bgra8unormSRGB)
++            && !(config.format == TextureFormat::Rgba8unorm && viewFormat == TextureFormat::Rgba8unormSRGB))
++            return { };
++    }
++    auto usage = ConvertToWgpu::convert(config.usage);
++    if ((usage & WGPUTextureUsage_StorageBinding) && format == WGPUTextureFormat_BGRA8Unorm && !device.features().features().contains("bgra8unorm-storage"_s))
++        return { };
++    if (!usage || (usage & ~(WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_StorageBinding)))
++        return { };
++
++    const auto& procs = WgpuProcs::singleton();
++    WgpuDmabufTextureDescriptor desc {
++        static_cast<uint32_t>(width), static_cast<uint32_t>(height), format,
++        usage | WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst | WGPUTextureUsage_RenderAttachment, config.compositingAlphaMode == CanvasAlphaMode::Opaque
++    };
++    WGPUExtent3D extent { desc.width, desc.height, 1 };
++    auto viewFormats = config.viewFormats.map([](auto format) { return ConvertToWgpu::convert(format); });
++    Vector<Frame> frames;
++    Vector<DMABufBufferAttributes> attributes;
++    for (unsigned i = 0; i < count; ++i) {
++        WgpuDmabufTextureInfo info { };
++        info.dmabuf_fd = -1;
++        WgpuPtr exported(procs.wgpu_dmabuf_device_create_texture(m_device->handle(), &desc, &info));
++        WTF::UnixFileDescriptor fd { info.dmabuf_fd, WTF::UnixFileDescriptor::Adopt };
++        if (!exported || !fd || info.width != desc.width || info.height != desc.height)
++            return { };
++
++        WgpuPtr<WGPUTexture> intermediate;
++        // The native export has no alternate view formats. Use a normal
++        // texture for those views, as well as for non-linear storage images.
++        if (info.needs_blit_on_present || std::ranges::any_of(viewFormats, [format](auto viewFormat) { return viewFormat != format; })) {
++            WGPUTextureDescriptor drawable = WGPU_TEXTURE_DESCRIPTOR_INIT;
++            drawable.dimension = WGPUTextureDimension_2D;
++            drawable.format = format;
++            drawable.size = extent;
++            drawable.usage = desc.usage;
++            drawable.mipLevelCount = 1;
++            drawable.sampleCount = 1;
++            drawable.viewFormatCount = viewFormats.size();
++            drawable.viewFormats = viewFormats.span().data();
++            intermediate = WgpuPtr(procs.wgpuDeviceCreateTexture(m_device->handle(), &drawable));
++            if (!intermediate)
++                return { };
++        }
++        frames.append(Frame { WTF::move(exported), WTF::move(intermediate) });
++        DMABufBufferAttributes plane;
++        plane.size = { width, height };
++        plane.fourcc = info.drm_fourcc;
++        plane.modifier = info.modifier;
++        plane.offsets.append(info.offset);
++        plane.strides.append(info.stride);
++        plane.fds.append(WTF::move(fd));
++        attributes.append(WTF::move(plane));
++    }
++    m_extent = extent;
++    m_frames = WTF::move(frames);
++    return attributes;
++}
++
++static bool submit(DeviceWgpu& device, WGPUCommandEncoder encoder)
++{
++    const auto& procs = WgpuProcs::singleton();
++    WgpuPtr commands(procs.wgpuCommandEncoderFinish(encoder, nullptr));
++    if (!commands)
++        return false;
++    auto handle = commands.get();
++    procs.wgpuQueueSubmit(device.queueHandle(), 1, &handle);
++    return true;
++}
++
++// A newly acquired canvas texture starts at transparent black, even if its
++// DMA-BUF was used for an earlier frame. Native initializes the first use.
++static bool clearDrawable(DeviceWgpu& device, WGPUTexture texture)
++{
++    const auto& procs = WgpuProcs::singleton();
++    WgpuPtr view(procs.wgpuTextureCreateView(texture, nullptr));
++    WgpuPtr encoder(procs.wgpuDeviceCreateCommandEncoder(device.handle(), nullptr));
++    if (!view || !encoder)
++        return false;
++    WGPURenderPassColorAttachment attachment = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++    attachment.view = view.get();
++    attachment.loadOp = WGPULoadOp_Clear;
++    attachment.storeOp = WGPUStoreOp_Store;
++    attachment.clearValue = { 0, 0, 0, 0 };
++    WGPURenderPassDescriptor descriptor = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++    descriptor.colorAttachmentCount = 1;
++    descriptor.colorAttachments = &attachment;
++    WgpuPtr pass(procs.wgpuCommandEncoderBeginRenderPass(encoder.get(), &descriptor));
++    if (!pass)
++        return false;
++    procs.wgpuRenderPassEncoderEnd(pass.get());
++    return submit(device, encoder.get());
++}
++
++RefPtr<Texture> CompositorIntegrationWgpu::currentTexture(uint32_t index)
++{
++    if (index >= m_frames.size() || !m_device->isValid())
++        return TextureWgpu::create(nullptr, TextureFormat::Bgra8unorm, TextureDimension::_2d, true);
++    auto& frame = m_frames[index];
++    frame.readable = !frame.acquired || clearDrawable(*m_device, frame.drawable());
++    frame.acquired = true;
++    auto texture = frame.readable ? frame.drawable() : nullptr;
++    if (texture)
++        WgpuProcs::singleton().wgpuTextureAddRef(texture);
++    return TextureWgpu::create(texture, m_configuration->format, TextureDimension::_2d, true);
++}
++
++std::optional<WTF::UnixFileDescriptor> CompositorIntegrationWgpu::prepareForDisplayWithFence(uint32_t index)
++{
++    if (index >= m_frames.size() || !m_frames[index].readable || !m_device->isValid())
++        return std::nullopt;
++    const auto& procs = WgpuProcs::singleton();
++    auto& frame = m_frames[index];
++    if (frame.intermediate) {
++        WgpuPtr encoder(procs.wgpuDeviceCreateCommandEncoder(m_device->handle(), nullptr));
++        if (!encoder)
++            return std::nullopt;
++        WGPUTexelCopyTextureInfo source = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++        source.texture = frame.drawable();
++        auto destination = source;
++        destination.texture = frame.exported.get();
++        procs.wgpuCommandEncoderCopyTextureToTexture(encoder.get(), &source, &destination, &m_extent);
++        if (!submit(*m_device, encoder.get()))
++            return std::nullopt;
++    }
++    int fd = -1;
++    if (!procs.wgpu_dmabuf_queue_export_sync_fd(m_device->queueHandle(), &fd))
++        return std::nullopt;
++    return WTF::UnixFileDescriptor { fd, WTF::UnixFileDescriptor::Adopt };
++}
++
++void CompositorIntegrationWgpu::prepareForDisplay(uint32_t index, CompletionHandler<void()>&& completion)
++{
++    prepareForDisplayWithFence(index);
++    completion();
++}
++
++struct MapResult : ThreadSafeRefCounted<MapResult> {
++    std::atomic<bool> succeeded { false };
++};
++
++RefPtr<NativeImage> CompositorIntegrationWgpu::readFrame(uint32_t index)
++{
++    if (index >= m_frames.size() || !m_frames[index].readable || !m_device->isValid())
++        return nullptr;
++    auto format = m_configuration->format;
++    auto rowBytes = checkedProduct<uint32_t>(m_extent.width, format == TextureFormat::Rgba16float ? 8u : 4u) + 255u;
++    if (rowBytes.hasOverflowed())
++        return nullptr;
++    uint32_t stride = rowBytes.value() & ~255u;
++    auto size = checkedProduct<size_t>(stride, m_extent.height);
++    if (size.hasOverflowed() || size.value() > m_device->limits().maxBufferSize())
++        return nullptr;
++
++    const auto& procs = WgpuProcs::singleton();
++    WGPUBufferDescriptor desc = WGPU_BUFFER_DESCRIPTOR_INIT;
++    desc.size = size.value();
++    desc.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
++    WgpuPtr staging(procs.wgpuDeviceCreateBuffer(m_device->handle(), &desc));
++    WgpuPtr encoder(procs.wgpuDeviceCreateCommandEncoder(m_device->handle(), nullptr));
++    if (!staging || !encoder)
++        return nullptr;
++    WGPUTexelCopyTextureInfo source = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
++    source.texture = m_frames[index].drawable();
++    WGPUTexelCopyBufferInfo destination = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
++    destination.buffer = staging.get();
++    destination.layout.bytesPerRow = stride;
++    destination.layout.rowsPerImage = m_extent.height;
++    procs.wgpuCommandEncoderCopyTextureToBuffer(encoder.get(), &source, &destination, &m_extent);
++    if (!submit(*m_device, encoder.get()))
++        return nullptr;
++
++    Ref result = adoptRef(*new MapResult);
++    WGPUBufferMapCallbackInfo callback = WGPU_BUFFER_MAP_CALLBACK_INFO_INIT;
++    callback.mode = WGPUCallbackMode_AllowSpontaneous;
++    callback.userdata1 = &result.copyRef().leakRef();
++    callback.callback = [](WGPUMapAsyncStatus status, WGPUStringView, void* context, void*) {
++        Ref result = adoptRef(*static_cast<MapResult*>(context));
++        result->succeeded = status == WGPUMapAsyncStatus_Success;
++    };
++    procs.wgpuBufferMapAsync(staging.get(), WGPUMapMode_Read, 0, size.value(), callback);
++    procs.wgpuDevicePoll(m_device->handle(), true, nullptr);
++    if (!result->succeeded)
++        return nullptr;
++    auto pixels = procs.wgpuBufferGetConstMappedRange(staging.get(), 0, size.value());
++    sk_sp<SkImage> image;
++    if (pixels) {
++        auto colorType = format == TextureFormat::Rgba16float ? kRGBA_F16_SkColorType
++            : format == TextureFormat::Bgra8unorm ? kBGRA_8888_SkColorType : kRGBA_8888_SkColorType;
++        auto alphaType = m_configuration->compositingAlphaMode == CanvasAlphaMode::Opaque ? kOpaque_SkAlphaType : kPremul_SkAlphaType;
++        auto info = SkImageInfo::Make(m_extent.width, m_extent.height, colorType, alphaType, toDestinationColorSpace(m_configuration->colorSpace).platformColorSpace());
++        image = SkImages::RasterFromPixmapCopy(SkPixmap(info, pixels, stride));
++    }
++    procs.wgpuBufferUnmap(staging.get());
++    return image ? NativeImage::create(WTF::move(image)) : nullptr;
++}
++
++void CompositorIntegrationWgpu::withDisplayBufferAsNativeImage(uint32_t index, Function<void(NativeImage*)> callback)
++{
++    auto image = readFrame(index);
++    callback(image.get());
++}
++
++void CompositorIntegrationWgpu::paintCompositedResultsToCanvas(ImageBuffer& buffer, uint32_t index)
++{
++    if (auto image = readFrame(index))
++        buffer.context().drawNativeImage(*image, FloatRect { { }, buffer.backendSize() }, FloatRect { { }, image->size() }, { CompositeOperator::Copy });
++}
++
++} // namespace WebCore::WebGPU
++
++#endif
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.h
+new file mode 100644
+index 0000000..fe9e9fc
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.h
+@@ -0,0 +1,50 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUCanvasConfiguration.h"
++#include "WebGPUCompositorIntegration.h"
++#include "WebGPUWgpuDevice.h"
++
++namespace WebCore::WebGPU {
++
++class GPUWgpu;
++
++class CompositorIntegrationWgpu final : public CompositorIntegration {
++public:
++    static Ref<CompositorIntegrationWgpu> create(GPUWgpu&);
++    bool configure(const CanvasConfiguration&);
++    void unconfigure();
++    RefPtr<Texture> currentTexture(uint32_t);
++
++private:
++    struct Frame {
++        WgpuPtr<WGPUTexture> exported;
++        WgpuPtr<WGPUTexture> intermediate;
++        bool acquired { false };
++        bool readable { false };
++        WGPUTexture drawable() const { return intermediate ? intermediate.get() : exported.get(); }
++    };
++
++    Vector<DMABufBufferAttributes> recreateRenderBuffers(int, int, unsigned, Device&) final;
++    std::optional<WTF::UnixFileDescriptor> prepareForDisplayWithFence(uint32_t) final;
++    void prepareForDisplay(uint32_t, CompletionHandler<void()>&&) final;
++    RefPtr<NativeImage> readFrame(uint32_t);
++    void withDisplayBufferAsNativeImage(uint32_t, Function<void(NativeImage*)>) final;
++    void paintCompositedResultsToCanvas(ImageBuffer&, uint32_t) final;
++    void updateContentsHeadroom(float) final { }
++
++    RefPtr<DeviceWgpu> m_device;
++    std::optional<CanvasConfiguration> m_configuration;
++    WGPUExtent3D m_extent { };
++    Vector<Frame> m_frames;
++};
++
++} // namespace WebCore::WebGPU
++
++#endif
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.cpp
+new file mode 100644
+index 0000000..40ef527
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.cpp
+@@ -0,0 +1,51 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuPresentationContext.h"
++
++#include "NativeImage.h"
++#include "WebGPUPresentationContextDescriptor.h"
++#include "WebGPUTexture.h"
++
++namespace WebCore::WebGPU {
++
++Ref<PresentationContextWgpu> PresentationContextWgpu::create(GPUWgpu&, const PresentationContextDescriptor& descriptor)
++{
++    return adoptRef(*new PresentationContextWgpu(static_cast<CompositorIntegrationWgpu&>(descriptor.compositorIntegration.get())));
++}
++
++PresentationContextWgpu::PresentationContextWgpu(CompositorIntegrationWgpu& compositor)
++    : m_compositor(compositor)
++{
++}
++
++bool PresentationContextWgpu::configure(const CanvasConfiguration& configuration)
++{
++    return m_compositor->configure(configuration);
++}
++
++void PresentationContextWgpu::unconfigure()
++{
++    m_compositor->unconfigure();
++}
++
++RefPtr<Texture> PresentationContextWgpu::getCurrentTexture(uint32_t index)
++{
++    return m_compositor->currentTexture(index);
++}
++
++RefPtr<NativeImage> PresentationContextWgpu::getMetalTextureAsNativeImage(uint32_t, bool& supported)
++{
++    supported = false;
++    return nullptr;
++}
++
++} // namespace WebCore::WebGPU
++
++#endif
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.h
+new file mode 100644
+index 0000000..c224f65
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.h
+@@ -0,0 +1,34 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUPresentationContext.h"
++#include "WebGPUWgpuCompositorIntegration.h"
++
++namespace WebCore::WebGPU {
++
++struct PresentationContextDescriptor;
++
++class PresentationContextWgpu final : public PresentationContext {
++public:
++    static Ref<PresentationContextWgpu> create(GPUWgpu&, const PresentationContextDescriptor&);
++
++private:
++    explicit PresentationContextWgpu(CompositorIntegrationWgpu&);
++    bool configure(const CanvasConfiguration&) final;
++    void unconfigure() final;
++    void present(uint32_t, bool) final { }
++    RefPtr<Texture> getCurrentTexture(uint32_t) final;
++    RefPtr<NativeImage> getMetalTextureAsNativeImage(uint32_t, bool&) final;
++
++    Ref<CompositorIntegrationWgpu> m_compositor;
++};
++
++} // namespace WebCore::WebGPU
++
++#endif
+diff --git a/Source/WebCore/Modules/WebGPU/InternalAPI/WebGPUCompositorIntegration.h b/Source/WebCore/Modules/WebGPU/InternalAPI/WebGPUCompositorIntegration.h
+index ad98311..e23295d 100644
+--- a/Source/WebCore/Modules/WebGPU/InternalAPI/WebGPUCompositorIntegration.h
++++ b/Source/WebCore/Modules/WebGPU/InternalAPI/WebGPUCompositorIntegration.h
+@@ -39,6 +39,8 @@
+ #if PLATFORM(COCOA)
+ #include <wtf/MachSendRight.h>
+ #include <wtf/Vector.h>
++#elif USE(WGPU_NATIVE)
++#include <WebCore/DMABufBufferAttributes.h>
+ #endif
+ 
+ namespace WebCore {
+@@ -59,6 +61,9 @@ public:
+ 
+ #if PLATFORM(COCOA)
+     virtual Vector<MachSendRight> recreateRenderBuffers(int width, int height, WebCore::DestinationColorSpace&&, WebCore::AlphaPremultiplication, WebCore::WebGPU::TextureFormat, unsigned bufferCount, Device&) = 0;
++#elif USE(WGPU_NATIVE)
++    virtual Vector<DMABufBufferAttributes> recreateRenderBuffers(int width, int height, unsigned count, Device&) = 0;
++    virtual std::optional<WTF::UnixFileDescriptor> prepareForDisplayWithFence(uint32_t frameIndex) = 0;
+ #endif
+ 
+     virtual void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void()>&&) = 0;
+diff --git a/Source/WebCore/PlatformWPE.cmake b/Source/WebCore/PlatformWPE.cmake
+index e464275..4ce8837 100644
+--- a/Source/WebCore/PlatformWPE.cmake
++++ b/Source/WebCore/PlatformWPE.cmake
+@@ -6,6 +6,11 @@ include(platform/Skia.cmake)
+ include(platform/Soup.cmake)
+ include(platform/TextureMapper.cmake)
+ 
++if (USE_WGPU_NATIVE)
++    find_path(WGPU_NATIVE_INCLUDE_DIR wgpu_dmabuf.h PATH_SUFFIXES wgpu-native REQUIRED)
++    list(APPEND WebCore_PRIVATE_INCLUDE_DIRECTORIES "${WGPU_NATIVE_INCLUDE_DIR}" "${WEBCORE_DIR}/Modules/WebGPU/Implementation/wgpu")
++endif ()
++
+ if (USE_EXTERNAL_HOLEPUNCH)
+     include(platform/HolePunch.cmake)
+ endif ()
+diff --git a/Source/WebCore/Sources.txt b/Source/WebCore/Sources.txt
+index 8cde05b..03dc723 100644
+--- a/Source/WebCore/Sources.txt
++++ b/Source/WebCore/Sources.txt
+@@ -57,37 +57,6 @@ Modules/WebGPU/GPUTexture.cpp
+ Modules/WebGPU/GPUTextureView.cpp
+ Modules/WebGPU/GPUUncapturedErrorEvent.cpp
+ Modules/WebGPU/GPUValidationError.cpp
+-Modules/WebGPU/Implementation/WebGPUAdapterImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUBindGroupImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUBindGroupLayoutImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUBufferImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUCommandBufferImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUCommandEncoderImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUCompositorIntegrationImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUComputePassEncoderImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUComputePipelineImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUConvertToBackingContext.cpp
+-Modules/WebGPU/Implementation/WebGPUCreateImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUDeviceImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUDowncastConvertToBackingContext.cpp
+-Modules/WebGPU/Implementation/WebGPUExternalTextureImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUPipelineLayoutImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUPresentationContextImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUQuerySetImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUQueueImpl.cpp
+-Modules/WebGPU/Implementation/WebGPURenderBundleEncoderImpl.cpp
+-Modules/WebGPU/Implementation/WebGPURenderBundleImpl.cpp
+-Modules/WebGPU/Implementation/WebGPURenderPassEncoderImpl.cpp
+-Modules/WebGPU/Implementation/WebGPURenderPipelineImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUSamplerImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUShaderModuleImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUTextureImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUTextureViewImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUXRBindingImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUXRProjectionLayerImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUXRSubImageImpl.cpp
+-Modules/WebGPU/Implementation/WebGPUXRViewImpl.cpp
+ Modules/WebGPU/WGSLLanguageFeatures.cpp
+ Modules/airplay/WebKitPlaybackTargetAvailabilityEvent.cpp
+ Modules/applicationmanifest/ApplicationManifestParser.cpp
+diff --git a/Source/WebCore/SourcesCocoa.txt b/Source/WebCore/SourcesCocoa.txt
+index ea53c6d..80574c5 100644
+--- a/Source/WebCore/SourcesCocoa.txt
++++ b/Source/WebCore/SourcesCocoa.txt
+@@ -749,3 +749,35 @@ testing/cocoa/WebViewVisualIdentificationOverlay.mm @nonARC
+ platform/graphics/angle/GraphicsContextGLANGLE.cpp @no-unify // ANGLE headers redefine GL types/macros that collide with system OpenGL.
+ platform/graphics/cocoa/GraphicsContextGLCocoa.mm @nonARC @no-unify // ANGLE headers redefine GL types/macros that collide with system OpenGL.
+ platform/graphics/cv/GraphicsContextGLCVCocoa.mm @nonARC @no-unify // ANGLE headers redefine GL types/macros that collide with system OpenGL.
++
++Modules/WebGPU/Implementation/WebGPUAdapterImpl.cpp
++Modules/WebGPU/Implementation/WebGPUBindGroupImpl.cpp
++Modules/WebGPU/Implementation/WebGPUBindGroupLayoutImpl.cpp
++Modules/WebGPU/Implementation/WebGPUBufferImpl.cpp
++Modules/WebGPU/Implementation/WebGPUCommandBufferImpl.cpp
++Modules/WebGPU/Implementation/WebGPUCommandEncoderImpl.cpp
++Modules/WebGPU/Implementation/WebGPUCompositorIntegrationImpl.cpp
++Modules/WebGPU/Implementation/WebGPUComputePassEncoderImpl.cpp
++Modules/WebGPU/Implementation/WebGPUComputePipelineImpl.cpp
++Modules/WebGPU/Implementation/WebGPUConvertToBackingContext.cpp
++Modules/WebGPU/Implementation/WebGPUCreateImpl.cpp
++Modules/WebGPU/Implementation/WebGPUDeviceImpl.cpp
++Modules/WebGPU/Implementation/WebGPUDowncastConvertToBackingContext.cpp
++Modules/WebGPU/Implementation/WebGPUExternalTextureImpl.cpp
++Modules/WebGPU/Implementation/WebGPUImpl.cpp
++Modules/WebGPU/Implementation/WebGPUPipelineLayoutImpl.cpp
++Modules/WebGPU/Implementation/WebGPUPresentationContextImpl.cpp
++Modules/WebGPU/Implementation/WebGPUQuerySetImpl.cpp
++Modules/WebGPU/Implementation/WebGPUQueueImpl.cpp
++Modules/WebGPU/Implementation/WebGPURenderBundleEncoderImpl.cpp
++Modules/WebGPU/Implementation/WebGPURenderBundleImpl.cpp
++Modules/WebGPU/Implementation/WebGPURenderPassEncoderImpl.cpp
++Modules/WebGPU/Implementation/WebGPURenderPipelineImpl.cpp
++Modules/WebGPU/Implementation/WebGPUSamplerImpl.cpp
++Modules/WebGPU/Implementation/WebGPUShaderModuleImpl.cpp
++Modules/WebGPU/Implementation/WebGPUTextureImpl.cpp
++Modules/WebGPU/Implementation/WebGPUTextureViewImpl.cpp
++Modules/WebGPU/Implementation/WebGPUXRBindingImpl.cpp
++Modules/WebGPU/Implementation/WebGPUXRProjectionLayerImpl.cpp
++Modules/WebGPU/Implementation/WebGPUXRSubImageImpl.cpp
++Modules/WebGPU/Implementation/WebGPUXRViewImpl.cpp
+diff --git a/Source/WebCore/SourcesWPE.txt b/Source/WebCore/SourcesWPE.txt
+index 39f5f71..fb08b93 100644
+--- a/Source/WebCore/SourcesWPE.txt
++++ b/Source/WebCore/SourcesWPE.txt
+@@ -21,6 +21,37 @@
+ // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ // THE POSSIBILITY OF SUCH DAMAGE.
+ 
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuAdapter.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuBindGroup.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuBindGroupLayout.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuBuffer.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCommandBuffer.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCommandEncoder.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCompositorIntegration.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuComputePassEncoder.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuComputePipeline.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuConvert.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuCreate.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuDevice.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuGPU.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPipelineLayout.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuPresentationContext.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuProcs.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuQuerySet.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuQueue.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuShaderModule.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.cpp @no-unify
++Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.cpp @no-unify
++
++html/canvas/GPUCanvasContextGBM.cpp
++
+ accessibility/atspi/AccessibilityAtspi.cpp
+ accessibility/atspi/AccessibilityObjectAtspi.cpp
+ accessibility/atspi/AccessibilityObjectActionAtspi.cpp
+diff --git a/Source/WebCore/html/canvas/GPUCanvasContext.cpp b/Source/WebCore/html/canvas/GPUCanvasContext.cpp
+index 9a7ac28..5c77e6a 100644
+--- a/Source/WebCore/html/canvas/GPUCanvasContext.cpp
++++ b/Source/WebCore/html/canvas/GPUCanvasContext.cpp
+@@ -26,6 +26,10 @@
+ #include "config.h"
+ #include "GPUCanvasContext.h"
+ 
++#if USE(WGPU_NATIVE) && USE(COORDINATED_GRAPHICS) && USE(GBM)
++#include "GPUCanvasContextGBM.h"
++#endif
++
+ #include "ContextDestructionObserverInlines.h"
+ #include <wtf/TZoneMallocInlines.h>
+ 
+@@ -33,7 +37,15 @@ namespace WebCore {
+ 
+ WTF_MAKE_TZONE_ALLOCATED_IMPL(GPUCanvasContext);
+ 
+-#if !PLATFORM(COCOA)
++#if USE(WGPU_NATIVE) && USE(COORDINATED_GRAPHICS) && USE(GBM)
++std::unique_ptr<GPUCanvasContext> GPUCanvasContext::create(CanvasBase& canvas, GPU& gpu, Document*)
++{
++    auto context = GPUCanvasContextGBM::create(canvas, gpu);
++    if (context)
++        context->suspendIfNeeded();
++    return context;
++}
++#elif !PLATFORM(COCOA)
+ std::unique_ptr<GPUCanvasContext> GPUCanvasContext::create(CanvasBase&, GPU&, Document*)
+ {
+     return nullptr;
+diff --git a/Source/WebCore/html/canvas/GPUCanvasContextGBM.cpp b/Source/WebCore/html/canvas/GPUCanvasContextGBM.cpp
+new file mode 100644
+index 0000000..01c36e9
+--- /dev/null
++++ b/Source/WebCore/html/canvas/GPUCanvasContextGBM.cpp
+@@ -0,0 +1,190 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "GPUCanvasContextGBM.h"
++
++#include "ContextDestructionObserverInlines.h"
++#include "CoordinatedPlatformLayerBufferDMABuf.h"
++#include "GPU.h"
++#include "GPUCompositorIntegration.h"
++#include "GPUPresentationContextDescriptor.h"
++#include "GraphicsClient.h"
++#include "GraphicsLayerContentsDisplayDelegateCoordinated.h"
++#include "HTMLCanvasElement.h"
++#include "ImageBuffer.h"
++#include <wtf/TZoneMallocInlines.h>
++
++namespace WebCore {
++
++WTF_MAKE_TZONE_ALLOCATED_IMPL(GPUCanvasContextGBM);
++
++std::unique_ptr<GPUCanvasContextGBM> GPUCanvasContextGBM::create(CanvasBase& canvas, GPU& gpu)
++{
++    auto compositor = gpu.createCompositorIntegration();
++    if (!compositor)
++        return nullptr;
++    auto presentation = gpu.createPresentationContext({ *compositor });
++    if (!presentation)
++        return nullptr;
++    return std::unique_ptr<GPUCanvasContextGBM>(new GPUCanvasContextGBM(canvas, compositor.releaseNonNull(), presentation.releaseNonNull()));
++}
++
++GPUCanvasContextGBM::GPUCanvasContextGBM(CanvasBase& canvas, Ref<GPUCompositorIntegration>&& compositor, Ref<GPUPresentationContext>&& presentation)
++    : GPUCanvasContext(canvas)
++    , m_delegate(GraphicsLayerContentsDisplayDelegateCoordinated::create())
++    , m_compositor(WTF::move(compositor))
++    , m_presentation(WTF::move(presentation))
++{
++}
++
++GPUCanvasContext::CanvasType GPUCanvasContextGBM::canvas()
++{
++#if ENABLE(OFFSCREEN_CANVAS)
++    if (RefPtr element = htmlCanvas())
++        return element.releaseNonNull();
++    return downcast<OffscreenCanvas>(canvasBase());
++#else
++    return Ref { *htmlCanvas() };
++#endif
++}
++
++DestinationColorSpace GPUCanvasContextGBM::colorSpace() const
++{
++    return m_configuration ? toDestinationColorSpace(m_configuration->colorSpace) : DestinationColorSpace::SRGB();
++}
++
++PixelFormat GPUCanvasContextGBM::pixelFormat() const
++{
++    return PixelFormat::BGRA8;
++}
++
++bool GPUCanvasContextGBM::isOpaque() const
++{
++    return !m_configuration || m_configuration->alphaMode == GPUCanvasAlphaMode::Opaque;
++}
++
++ExceptionOr<void> GPUCanvasContextGBM::configure(GPUCanvasConfiguration&& configuration)
++{
++    unconfigure();
++    if (configuration.format != GPUTextureFormat::Bgra8unorm && configuration.format != GPUTextureFormat::Rgba8unorm && configuration.format != GPUTextureFormat::Rgba16float)
++        return Exception { ExceptionCode::TypeError, "Unsupported canvas texture format"_s };
++    if (!configuration.usage || configuration.usage & GPUTextureUsage::TRANSIENT_ATTACHMENT)
++        return Exception { ExceptionCode::TypeError, "Invalid canvas texture usage"_s };
++    if (auto error = configuration.device->errorValidatingSupportedFormat(configuration.format))
++        return Exception { ExceptionCode::TypeError, *error };
++    for (auto format : configuration.viewFormats) {
++        if (auto error = configuration.device->errorValidatingSupportedFormat(format))
++            return Exception { ExceptionCode::TypeError, *error };
++    }
++    configuration.toneMapping.mode = GPUCanvasToneMappingMode::Standard;
++    auto size = canvasBase().size();
++    unsigned count = 1;
++    if (htmlCanvas()) {
++        auto* override = getenv("WEBKIT_WEBGPU_SWAPCHAIN_BUFFERS");
++        count = override && !strcmp(override, "3") ? 3 : 2;
++    }
++    // Configure and allocate on the same IPC stream so the allocator has the
++    // requested usage, alternate view formats and alpha mode.
++    if (!size.isEmpty()) {
++        if (!m_presentation->configure(configuration, size.width(), size.height(), true))
++            return Exception { ExceptionCode::InvalidStateError, "Could not configure WebGPU presentation"_s };
++        auto attributes = m_compositor->backing().recreateRenderBuffers(size.width(), size.height(), count, configuration.device->backing());
++        if (attributes.size() != count) {
++            m_presentation->unconfigure();
++            return Exception { ExceptionCode::InvalidStateError, "Could not allocate WebGPU canvas buffers"_s };
++        }
++        for (auto& plane : attributes)
++            m_buffers.append(DMABufBuffer::create(WTF::move(plane)));
++    }
++    m_configuration = WTF::move(configuration);
++    return { };
++}
++
++void GPUCanvasContextGBM::expireTexture()
++{
++    if (auto texture = std::exchange(m_currentTexture, nullptr))
++        texture->destroy();
++    m_presentation->present(m_index);
++}
++
++void GPUCanvasContextGBM::unconfigure()
++{
++    if (!m_configuration)
++        return;
++    expireTexture();
++    m_presentation->unconfigure();
++    m_configuration.reset();
++    m_buffers.clear();
++    m_delegate->setDisplayBuffer(nullptr);
++    m_displayIndex.reset();
++    m_index = 0;
++    markCanvasChanged();
++}
++
++void GPUCanvasContextGBM::didUpdateCanvasSizeProperties(bool)
++{
++    if (m_configuration) {
++        auto configuration = *m_configuration;
++        configure(WTF::move(configuration));
++    }
++}
++
++ExceptionOr<Ref<GPUTexture>> GPUCanvasContextGBM::getCurrentTexture()
++{
++    if (!m_configuration || m_buffers.isEmpty())
++        return Exception { ExceptionCode::InvalidStateError, "Canvas has no drawable WebGPU buffer"_s };
++    if (!m_currentTexture) {
++        m_currentTexture = m_presentation->getCurrentTexture(m_index);
++        if (!m_currentTexture)
++            return Exception { ExceptionCode::InvalidStateError, "Could not acquire canvas texture"_s };
++        markCanvasChanged();
++    }
++    return Ref { *m_currentTexture };
++}
++
++void GPUCanvasContextGBM::prepareForDisplay()
++{
++    if (!m_currentTexture)
++        return;
++    auto fence = m_compositor->backing().prepareForDisplayWithFence(m_index);
++    if (fence) {
++        OptionSet<TextureMapperFlags> flags;
++        if (!isOpaque())
++            flags.add(TextureMapperFlags::ShouldBlend);
++        m_delegate->setDisplayBuffer(CoordinatedPlatformLayerBufferDMABuf::create(m_buffers[m_index].copyRef(), flags, WTF::move(*fence)));
++        m_displayIndex = m_index;
++    }
++    expireTexture();
++    m_index = (m_index + 1) % m_buffers.size();
++}
++
++RefPtr<ImageBuffer> GPUCanvasContextGBM::surfaceBufferToImageBuffer(SurfaceBuffer source)
++{
++    auto size = canvasBase().size();
++    RefPtr context = canvasBase().scriptExecutionContext();
++    if (!context || size.isEmpty())
++        return nullptr;
++    auto buffer = ImageBuffer::create(size, RenderingMode::Accelerated, RenderingPurpose::Canvas, 1, colorSpace(), pixelFormat(), context->graphicsClient());
++    auto index = source == SurfaceBuffer::DrawingBuffer && m_currentTexture ? std::optional { m_index } : m_displayIndex;
++    if (buffer && index)
++        m_compositor->paintCompositedResultsToCanvas(*buffer, *index);
++    return buffer;
++}
++
++RefPtr<ImageBuffer> GPUCanvasContextGBM::transferToImageBuffer()
++{
++    auto buffer = surfaceBufferToImageBuffer(SurfaceBuffer::DrawingBuffer);
++    if (buffer && m_currentTexture)
++        prepareForDisplay();
++    return buffer;
++}
++
++} // namespace WebCore
++
++#endif
+diff --git a/Source/WebCore/html/canvas/GPUCanvasContextGBM.h b/Source/WebCore/html/canvas/GPUCanvasContextGBM.h
+new file mode 100644
+index 0000000..e761f4d
+--- /dev/null
++++ b/Source/WebCore/html/canvas/GPUCanvasContextGBM.h
+@@ -0,0 +1,58 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "DMABufBuffer.h"
++#include "GPUCanvasConfiguration.h"
++#include "GPUCanvasContext.h"
++#include "GPUCompositorIntegration.h"
++#include "GPUPresentationContext.h"
++#include "GPUTexture.h"
++#include "GraphicsLayerContentsDisplayDelegate.h"
++
++namespace WebCore {
++
++class GPUCanvasContextGBM final : public GPUCanvasContext {
++    WTF_MAKE_TZONE_ALLOCATED(GPUCanvasContextGBM);
++public:
++    static std::unique_ptr<GPUCanvasContextGBM> create(CanvasBase&, GPU&);
++
++private:
++    GPUCanvasContextGBM(CanvasBase&, Ref<GPUCompositorIntegration>&&, Ref<GPUPresentationContext>&&);
++    CanvasType canvas() final;
++    ExceptionOr<void> configure(GPUCanvasConfiguration&&) final;
++    void unconfigure() final;
++    std::optional<GPUCanvasConfiguration> getConfiguration() const final { return m_configuration; }
++    ExceptionOr<Ref<GPUTexture>> getCurrentTexture() final;
++
++    DestinationColorSpace colorSpace() const final;
++    PixelFormat pixelFormat() const final;
++    bool isOpaque() const final;
++    bool compositingResultsNeedUpdating() const final { return !!m_currentTexture; }
++    bool needsPreparationForDisplay() const final { return true; }
++    RefPtr<GraphicsLayerContentsDisplayDelegate> layerContentsDisplayDelegate() final { return m_delegate.ptr(); }
++    void didUpdateCanvasSizeProperties(bool) final;
++    void prepareForDisplay() final;
++    RefPtr<ImageBuffer> surfaceBufferToImageBuffer(SurfaceBuffer) final;
++    bool isSurfaceBufferTransparentBlack(SurfaceBuffer) const final { return false; }
++    RefPtr<ImageBuffer> transferToImageBuffer() final;
++    void expireTexture();
++
++    const Ref<GraphicsLayerContentsDisplayDelegate> m_delegate;
++    const Ref<GPUCompositorIntegration> m_compositor;
++    const Ref<GPUPresentationContext> m_presentation;
++    std::optional<GPUCanvasConfiguration> m_configuration;
++    Vector<Ref<DMABufBuffer>> m_buffers;
++    RefPtr<GPUTexture> m_currentTexture;
++    uint32_t m_index { 0 };
++    std::optional<uint32_t> m_displayIndex;
++};
++
++} // namespace WebCore
++
++#endif
+diff --git a/Source/WebCore/page/ChromeClient.cpp b/Source/WebCore/page/ChromeClient.cpp
+index f95eae3..23c0fa7 100644
+--- a/Source/WebCore/page/ChromeClient.cpp
++++ b/Source/WebCore/page/ChromeClient.cpp
+@@ -45,6 +45,10 @@
+ #include "GraphicsContextGL.h"
+ #endif
+ 
++#if HAVE(WEBGPU_IMPLEMENTATION)
++#include "WebGPU.h"
++#endif
++
+ namespace WebCore {
+ 
+ ChromeClient::ChromeClient() = default;
+@@ -75,6 +79,13 @@ RefPtr<GraphicsContextGL> ChromeClient::createGraphicsContextGL(const GraphicsCo
+ }
+ #endif
+ 
++#if HAVE(WEBGPU_IMPLEMENTATION)
++RefPtr<WebGPU::GPU> ChromeClient::createGPUForWebGPU() const
++{
++    return nullptr;
++}
++#endif
++
+ RefPtr<ImageBuffer> ChromeClient::sinkIntoImageBuffer(std::unique_ptr<WebCore::SerializedImageBuffer> imageBuffer)
+ {
+     return SerializedImageBuffer::sinkIntoImageBuffer(WTF::move(imageBuffer));
+diff --git a/Source/WebCore/page/ChromeClient.h b/Source/WebCore/page/ChromeClient.h
+index c884441..588efd0 100644
+--- a/Source/WebCore/page/ChromeClient.h
++++ b/Source/WebCore/page/ChromeClient.h
+@@ -467,7 +467,7 @@ public:
+     WEBCORE_EXPORT virtual RefPtr<GraphicsContextGL> createGraphicsContextGL(const GraphicsContextGLAttributes&) const;
+ #endif
+ #if HAVE(WEBGPU_IMPLEMENTATION)
+-    virtual RefPtr<WebGPU::GPU> createGPUForWebGPU() const { return nullptr; }
++    WEBCORE_EXPORT virtual RefPtr<WebGPU::GPU> createGPUForWebGPU() const;
+ #endif
+     virtual RefPtr<ShapeDetection::BarcodeDetector> createBarcodeDetector(const ShapeDetection::BarcodeDetectorOptions&) const;
+     virtual void getBarcodeDetectorSupportedFormats(CompletionHandler<void(Vector<ShapeDetection::BarcodeFormat>&&)>&&) const;
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerContentsDisplayDelegateCoordinated.cpp b/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerContentsDisplayDelegateCoordinated.cpp
+index bf8bf01..7bc0d7b 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerContentsDisplayDelegateCoordinated.cpp
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerContentsDisplayDelegateCoordinated.cpp
+@@ -39,12 +39,14 @@ GraphicsLayerContentsDisplayDelegateCoordinated::~GraphicsLayerContentsDisplayDe
+ void GraphicsLayerContentsDisplayDelegateCoordinated::setDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& displayBuffer)
+ {
+     m_displayBuffer = WTF::move(displayBuffer);
++    m_hasPendingBuffer = true;
+ }
+ 
+ bool GraphicsLayerContentsDisplayDelegateCoordinated::display(CoordinatedPlatformLayer& layer, std::optional<Damage>&& dirtyRegion)
+ {
+     assertIsHeld(layer.lock());
+-    if (!m_displayBuffer)
++    // A pending null buffer removes the previously composited canvas contents.
++    if (!std::exchange(m_hasPendingBuffer, false))
+         return false;
+ 
+     layer.setContentsBuffer(WTF::move(m_displayBuffer), WTF::move(dirtyRegion));
+diff --git a/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerContentsDisplayDelegateCoordinated.h b/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerContentsDisplayDelegateCoordinated.h
+index ada3480..97e8831 100644
+--- a/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerContentsDisplayDelegateCoordinated.h
++++ b/Source/WebCore/platform/graphics/texmap/coordinated/GraphicsLayerContentsDisplayDelegateCoordinated.h
+@@ -47,6 +47,7 @@ protected:
+     GraphicsLayerContentsDisplayDelegateCoordinated();
+ 
+     std::unique_ptr<CoordinatedPlatformLayerBuffer> m_displayBuffer;
++    bool m_hasPendingBuffer { false };
+ };
+ 
+ } // namespace WebCore
+diff --git a/Source/WebKit/GPUProcess/graphics/Model/MeshImpl.h b/Source/WebKit/GPUProcess/graphics/Model/MeshImpl.h
+index b72cda1..c30426b 100644
+--- a/Source/WebKit/GPUProcess/graphics/Model/MeshImpl.h
++++ b/Source/WebKit/GPUProcess/graphics/Model/MeshImpl.h
+@@ -25,7 +25,7 @@
+ 
+ #pragma once
+ 
+-#if HAVE(WEBGPU_IMPLEMENTATION)
++#if ENABLE(GPU_PROCESS_MODEL)
+ 
+ #include "Mesh.h"
+ #include "WebKitMesh.h"
+diff --git a/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteBuffer.cpp b/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteBuffer.cpp
+index bc224c8..c7277b2 100644
+--- a/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteBuffer.cpp
++++ b/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteBuffer.cpp
+@@ -112,6 +112,10 @@ void RemoteBuffer::copyWithCopy(Vector<uint8_t>&& data, uint64_t offset)
+     if (m_pendingMap || !m_isMapped || !m_mapModeFlags.contains(WebCore::WebGPU::MapMode::Write))
+         return;
+ 
++#if USE(WGPU_NATIVE)
++    if (offset <= std::numeric_limits<size_t>::max())
++        backing().copyFrom(data.span(), static_cast<size_t>(offset));
++#else
+     auto buffer = protect(m_backing)->getBufferContents();
+     if (buffer.empty())
+         return;
+@@ -122,6 +126,7 @@ void RemoteBuffer::copyWithCopy(Vector<uint8_t>&& data, uint64_t offset)
+         return;
+ 
+     memcpySpan(buffer.subspan(offset), data.span());
++#endif
+ }
+ 
+ void RemoteBuffer::copy(std::optional<WebCore::SharedMemoryHandle>&& dataHandle, uint64_t offset, CompletionHandler<void(bool)>&& completionHandler)
+@@ -138,7 +143,13 @@ void RemoteBuffer::copy(std::optional<WebCore::SharedMemoryHandle>&& dataHandle,
+         return;
+     }
+ 
+-#if !ENABLE(WEBGPU_SWIFT)
++#if USE(WGPU_NATIVE)
++    if (offset > std::numeric_limits<size_t>::max()) {
++        completionHandler(false);
++        return;
++    }
++    backing().copyFrom(data, static_cast<size_t>(offset));
++#elif !ENABLE(WEBGPU_SWIFT)
+     auto buffer = protect(m_backing)->getBufferContents();
+     if (buffer.empty()) {
+         completionHandler(false);
+diff --git a/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.cpp b/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.cpp
+index 86194ad..f387237 100644
+--- a/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.cpp
++++ b/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.cpp
+@@ -34,6 +34,9 @@
+ #include "RemoteGPU.h"
+ #include "StreamServerConnection.h"
+ #include "WebGPUObjectHeap.h"
++#if USE(WGPU_NATIVE)
++#include <WebCore/NativeImage.h>
++#endif
+ #include <WebCore/WebGPUCompositorIntegration.h>
+ #include <WebCore/WebGPUDevice.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -61,6 +64,15 @@ void RemoteCompositorIntegration::destruct()
+     protect(m_objectHeap)->removeObject(m_identifier);
+ }
+ 
++#if USE(WGPU_NATIVE)
++void RemoteCompositorIntegration::paintCompositedResultsToCanvas(uint32_t bufferIndex, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&& completionHandler)
++{
++    protect(m_backing)->withDisplayBufferAsNativeImage(bufferIndex, [&](WebCore::NativeImage* image) {
++        auto bitmap = image ? WebCore::ShareableBitmap::createFromImageDraw(*image, image->colorSpace()) : nullptr;
++        completionHandler(bitmap ? bitmap->createReadOnlyHandle() : std::nullopt);
++    });
++}
++#else
+ void RemoteCompositorIntegration::paintCompositedResultsToCanvas(WebCore::RenderingResourceIdentifier imageBufferIdentifier, uint32_t bufferIndex, CompletionHandler<void()>&& completionHandler)
+ {
+     UNUSED_PARAM(imageBufferIdentifier);
+@@ -71,6 +83,8 @@ void RemoteCompositorIntegration::paintCompositedResultsToCanvas(WebCore::Render
+     });
+ }
+ 
++#endif
++
+ void RemoteCompositorIntegration::stopListeningForIPC()
+ {
+     protect(m_streamConnection)->stopReceivingMessages(Messages::RemoteCompositorIntegration::messageReceiverName(), m_identifier.toUInt64());
+@@ -84,8 +98,22 @@ void RemoteCompositorIntegration::recreateRenderBuffers(int width, int height, W
+ 
+     callback(protect(m_backing)->recreateRenderBuffers(width, height, WTF::move(destinationColorSpace), alphaMode, textureFormat, bufferCount, *convertedDevice));
+ }
++#elif USE(WGPU_NATIVE)
++void RemoteCompositorIntegration::recreateRenderBuffers(int width, int height, unsigned count, WebGPUIdentifier deviceIdentifier, CompletionHandler<void(Vector<WebCore::DMABufBufferAttributes>&&)>&& callback)
++{
++    auto device = protect(m_objectHeap)->convertDeviceFromBacking(deviceIdentifier);
++    MESSAGE_CHECK_COMPLETION(device, callback({ }));
++    callback(protect(m_backing)->recreateRenderBuffers(width, height, count, *device));
++}
+ #endif
+ 
++#if USE(WGPU_NATIVE)
++void RemoteCompositorIntegration::prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(bool, WTF::UnixFileDescriptor&&)>&& callback)
++{
++    auto fence = protect(m_backing)->prepareForDisplayWithFence(frameIndex);
++    callback(fence.has_value(), fence ? WTF::move(*fence) : WTF::UnixFileDescriptor { });
++}
++#else
+ void RemoteCompositorIntegration::prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(bool)>&& completionHandler)
+ {
+     protect(m_backing)->prepareForDisplay(frameIndex, [completionHandler = WTF::move(completionHandler)]() mutable {
+@@ -93,6 +121,8 @@ void RemoteCompositorIntegration::prepareForDisplay(uint32_t frameIndex, Complet
+     });
+ }
+ 
++#endif
++
+ void RemoteCompositorIntegration::updateContentsHeadroom(float headroom)
+ {
+     protect(m_backing)->updateContentsHeadroom(headroom);
+diff --git a/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.h b/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.h
+index d58e370..593f383 100644
+--- a/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.h
++++ b/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.h
+@@ -31,6 +31,10 @@
+ #include "StreamMessageReceiver.h"
+ #include "WebGPUIdentifier.h"
+ #include <WebCore/AlphaPremultiplication.h>
++#if USE(WGPU_NATIVE)
++#include <WebCore/DMABufBufferAttributes.h>
++#include <WebCore/ShareableBitmap.h>
++#endif
+ #include <WebCore/RenderingResourceIdentifier.h>
+ #include <WebCore/WebGPUIntegralTypes.h>
+ #include <wtf/Ref.h>
+@@ -93,13 +97,19 @@ private:
+ 
+     void didReceiveStreamMessage(IPC::StreamServerConnection&, IPC::Decoder&) final;
+     void destruct();
++#if USE(WGPU_NATIVE)
++    void paintCompositedResultsToCanvas(uint32_t, CompletionHandler<void(std::optional<WebCore::ShareableBitmapHandle>&&)>&&);
++    void recreateRenderBuffers(int, int, unsigned, WebGPUIdentifier, CompletionHandler<void(Vector<WebCore::DMABufBufferAttributes>&&)>&&);
++    void prepareForDisplay(uint32_t, CompletionHandler<void(bool, WTF::UnixFileDescriptor&&)>&&);
++#else
+     void paintCompositedResultsToCanvas(WebCore::RenderingResourceIdentifier, uint32_t, CompletionHandler<void()>&&);
++    void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(bool)>&&);
++#endif
+ 
+ #if PLATFORM(COCOA)
+     void recreateRenderBuffers(int width, int height, WebCore::DestinationColorSpace&&, WebCore::AlphaPremultiplication, WebCore::WebGPU::TextureFormat, unsigned bufferCount, WebKit::WebGPUIdentifier deviceIdentifier, CompletionHandler<void(Vector<MachSendRight>&&)>&&);
+ #endif
+ 
+-    void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(bool)>&&);
+     void updateContentsHeadroom(float);
+ 
+     const Ref<WebCore::WebGPU::CompositorIntegration> m_backing;
+diff --git a/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.messages.in b/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.messages.in
+index 63f2a4a..4066164 100644
+--- a/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.messages.in
++++ b/Source/WebKit/GPUProcess/graphics/WebGPU/RemoteCompositorIntegration.messages.in
+@@ -32,8 +32,15 @@ messages -> RemoteCompositorIntegration Stream {
+ #if PLATFORM(COCOA)
+     void RecreateRenderBuffers(int width, int height, WebCore::DestinationColorSpace destinationColorSpace, enum:uint8_t WebCore::AlphaPremultiplication alphaMode, WebCore::WebGPU::TextureFormat textureFormat, unsigned bufferCount, WebKit::WebGPUIdentifier deviceIdentifier) -> (Vector<MachSendRight> renderBuffers) Synchronous NotStreamEncodableReply
+ #endif
++#if USE(WGPU_NATIVE)
++    void RecreateRenderBuffers(int width, int height, unsigned bufferCount, WebKit::WebGPUIdentifier deviceIdentifier) -> (Vector<WebCore::DMABufBufferAttributes> renderBuffers) Synchronous NotStreamEncodableReply
++    void PrepareForDisplay(uint32_t frameIndex) -> (bool success, UnixFileDescriptor fenceFD) Synchronous NotStreamEncodableReply
++    void PaintCompositedResultsToCanvas(uint32_t bufferIndex) -> (std::optional<WebCore::ShareableBitmapHandle> bitmap) Synchronous NotStreamEncodableReply
++#endif
++#if !USE(WGPU_NATIVE)
+     void PrepareForDisplay(uint32_t frameIndex) -> (bool dummy) Synchronous NotStreamEncodableReply // Because CanvasRenderingContext::prepareForDisplay() requires the layer contents synchronously, this needs to be Synchronous.
+     void PaintCompositedResultsToCanvas(WebCore::RenderingResourceIdentifier imageBuffer, uint32_t bufferIndex) -> () Synchronous
++#endif
+     void Destruct()
+     void UpdateContentsHeadroom(float headroom)
+ }
+diff --git a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
+index 4bff6c2..b60effd 100644
+--- a/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
++++ b/Source/WebKit/UIProcess/GPU/GPUProcessProxy.cpp
+@@ -508,6 +508,14 @@ void GPUProcessProxy::cancelGetDisplayMediaPrompt()
+ void GPUProcessProxy::getLaunchOptions(ProcessLauncher::LaunchOptions& launchOptions)
+ {
+     launchOptions.processType = ProcessLauncher::ProcessType::GPU;
++#if PLATFORM(GTK) || PLATFORM(WPE)
++    auto pools = WebProcessPool::allProcessPools();
++    bool sandboxEnabled = pools.isEmpty() || std::ranges::any_of(pools, [](const auto& pool) { return pool->sandboxEnabled(); });
++    launchOptions.extraInitializationData.set("enable-sandbox"_s, sandboxEnabled ? "true"_s : "false"_s);
++#if USE(GBM)
++    launchOptions.extraInitializationData.set("drmRenderNode"_s, String::fromUTF8(drmMainDevice().renderNode.span()));
++#endif
++#endif
+     AuxiliaryProcessProxy::getLaunchOptions(launchOptions);
+ }
+ 
+diff --git a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
+index b77a76a..805abbb 100644
+--- a/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
++++ b/Source/WebKit/UIProcess/Launcher/glib/BubblewrapLauncher.cpp
+@@ -552,7 +552,7 @@ static const char* seccompStrerror(int negativeErrno)
+     return g_strerror(-negativeErrno);
+ }
+ 
+-static int setupSeccomp()
++static int setupSeccomp(bool allowDebug)
+ {
+     // NOTE: This is shared code (flatpak-run.c - LGPLv2.1+)
+     // There are today a number of different Linux container
+@@ -694,7 +694,7 @@ static int setupSeccomp()
+             g_error("Failed to block syscall %d: %s", rule.scall, seccompStrerror(r));
+     }
+ 
+-    if (!enableDebugPermissions()) {
++    if (!allowDebug) {
+         for (auto& rule : nonDebugSyscallBlockList) {
+             int r;
+             if (rule.arg)
+@@ -845,7 +845,13 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
+         "--ro-bind-try", PKGLIBEXECDIR, PKGLIBEXECDIR,
+     };
+ 
+-    if (enableDebugPermissions()) {
++#if ENABLE(GPU_PROCESS)
++    bool isGPUProcess = launchOptions.processType == ProcessLauncher::ProcessType::GPU;
++#else
++    constexpr bool isGPUProcess = false;
++#endif
++    bool allowDebug = !isGPUProcess && enableDebugPermissions();
++    if (allowDebug) {
+         const char* dataDir = g_get_user_data_dir();
+         GUniquePtr<char> rrOutputDir(g_build_filename(dataDir, "rr", nullptr));
+ 
+@@ -861,7 +867,8 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
+         sandboxArgs.append("--unshare-pid");
+     }
+ 
+-    addExtraPaths(launchOptions.extraSandboxPaths, sandboxArgs);
++    if (!isGPUProcess)
++        addExtraPaths(launchOptions.extraSandboxPaths, sandboxArgs);
+ 
+     if (launchOptions.processType == ProcessLauncher::ProcessType::DBusProxy) {
+         sandboxArgs.appendList<CString>({
+@@ -888,14 +895,15 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
+ #endif
+     }
+ 
+-    if (shouldUnshareNetwork(launchOptions.processType, argv))
++    if (isGPUProcess || shouldUnshareNetwork(launchOptions.processType, argv))
+         sandboxArgs.append("--unshare-net");
+ 
+     // We would have to parse ld config files for more info.
+-    bindPathVar(sandboxArgs, "LD_LIBRARY_PATH");
++    if (!isGPUProcess)
++        bindPathVar(sandboxArgs, "LD_LIBRARY_PATH");
+ 
+     const char* libraryPath = g_getenv("LD_LIBRARY_PATH");
+-    if (libraryPath && libraryPath[0]) {
++    if (!isGPUProcess && libraryPath && libraryPath[0]) {
+         // On distros using a suid bwrap it drops this env var
+         // so we have to pass it through to the children.
+         sandboxArgs.appendList<CString>({
+@@ -970,6 +978,11 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
+         bindGtkData(sandboxArgs);
+ #endif
+         dbusProxy.launch(launchOptions);
++    } else if (isGPUProcess) {
++        sandboxArgs.append("--unshare-ipc");
++        auto node = launchOptions.extraInitializationData.get("drmRenderNode"_s).utf8();
++        if (node.data() && g_regex_match_simple("^/dev/dri/renderD[0-9]+\\z", node.data(), G_REGEX_DEFAULT, G_REGEX_MATCH_DEFAULT))
++            sandboxArgs.appendList<CString>({ "--dev-bind", node, node });
+     } else {
+         // Only X11 users need this for XShm which is only the Web process.
+         sandboxArgs.append("--unshare-ipc");
+@@ -977,20 +990,20 @@ GRefPtr<GSubprocess> bubblewrapSpawn(GSubprocessLauncher* launcher, const Proces
+ 
+ #if ENABLE(DEVELOPER_MODE)
+     const char* execDirectory = g_getenv("WEBKIT_EXEC_PATH");
+-    if (execDirectory) {
++    if (!isGPUProcess && execDirectory) {
+         auto parentDir = FileSystem::parentPath(FileSystem::stringFromFileSystemRepresentation(execDirectory));
+         bindIfExists(sandboxArgs, parentDir.utf8().data());
+     }
+ 
+     CString executablePath = FileSystem::currentExecutablePath();
+-    if (!executablePath.isNull()) {
++    if (!isGPUProcess && !executablePath.isNull()) {
+         // Our executable is `/foo/bar/bin/Process`, we want `/foo/bar` as a usable prefix
+         auto parentDir = FileSystem::parentPath(FileSystem::parentPath(FileSystem::stringFromFileSystemRepresentation(executablePath.data())));
+         bindIfExists(sandboxArgs, parentDir.utf8().data());
+     }
+ #endif
+ 
+-    int seccompFd = setupSeccomp();
++    int seccompFd = setupSeccomp(allowDebug);
+     GUniquePtr<char> fdStr(g_strdup_printf("%d", seccompFd));
+     g_subprocess_launcher_take_fd(launcher, seccompFd, seccompFd);
+     sandboxArgs.appendList<CString>({ "--seccomp", fdStr.get() });
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteBufferProxy.cpp b/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteBufferProxy.cpp
+index afd07be..8bf894c 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteBufferProxy.cpp
++++ b/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteBufferProxy.cpp
+@@ -61,24 +61,19 @@ void RemoteBufferProxy::mapAsync(WebCore::WebGPU::MapModeFlags mapModeFlags, Web
+     UNUSED_PARAM(sendResult);
+ }
+ 
+-static bool NODELETE offsetOrSizeExceedsBounds(size_t dataSize, WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> requestedSize)
+-{
+-    return offset >= dataSize || (requestedSize.has_value() && requestedSize.value() + offset > dataSize);
+-}
+-
+ void RemoteBufferProxy::getMappedRange(WebCore::WebGPU::Size64 offset, std::optional<WebCore::WebGPU::Size64> size, NOESCAPE const Function<void(std::span<uint8_t>)>& callback)
+ {
+     // FIXME: Implement error handling.
+     auto sendResult = sendSync(Messages::RemoteBuffer::GetMappedRange(offset, size));
+     auto [data] = sendResult.takeReplyOr(std::nullopt);
+ 
+-    offset = 0;
+-    if (!data || !data->span().data() || offsetOrSizeExceedsBounds(data->size(), offset, size)) {
++    // The reply contains the requested slice, already relative to offset.
++    if (!data || (size && *size != data->size())) {
+         callback({ });
+         return;
+     }
+ 
+-    callback(data->mutableSpan().subspan(offset));
++    callback(data->mutableSpan());
+ }
+ 
+ std::span<uint8_t> RemoteBufferProxy::getBufferContents()
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteCompositorIntegrationProxy.cpp b/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteCompositorIntegrationProxy.cpp
+index d90e4c0..3183707 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteCompositorIntegrationProxy.cpp
++++ b/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteCompositorIntegrationProxy.cpp
+@@ -32,6 +32,11 @@
+ #include "RemoteDeviceProxy.h"
+ #include "RemoteGPUProxy.h"
+ #include "WebGPUConvertToBackingContext.h"
++#if USE(WGPU_NATIVE)
++#include <WebCore/GraphicsContext.h>
++#include <WebCore/GraphicsContextStateSaver.h>
++#include <WebCore/ShareableBitmap.h>
++#endif
+ #include <WebCore/ImageBuffer.h>
+ #include <WebCore/WebGPUTextureFormat.h>
+ #include <wtf/TZoneMallocInlines.h>
+@@ -64,22 +69,57 @@ Vector<MachSendRight> RemoteCompositorIntegrationProxy::recreateRenderBuffers(in
+     auto [renderBuffers] = sendResult.takeReply();
+     return WTF::move(renderBuffers);
+ }
++#elif USE(WGPU_NATIVE)
++Vector<WebCore::DMABufBufferAttributes> RemoteCompositorIntegrationProxy::recreateRenderBuffers(int width, int height, unsigned count, WebCore::WebGPU::Device& device)
++{
++    auto result = sendSync(Messages::RemoteCompositorIntegration::RecreateRenderBuffers(width, height, count, downcast<RemoteDeviceProxy>(device).backing()));
++    if (!result.succeeded())
++        return { };
++    auto [buffers] = result.takeReply();
++    return WTF::move(buffers);
++}
++
++std::optional<WTF::UnixFileDescriptor> RemoteCompositorIntegrationProxy::prepareForDisplayWithFence(uint32_t frameIndex)
++{
++    auto result = sendSync(Messages::RemoteCompositorIntegration::PrepareForDisplay(frameIndex));
++    if (!result.succeeded())
++        return std::nullopt;
++    auto [success, fence] = result.takeReply();
++    if (!success)
++        return std::nullopt;
++    return WTF::move(fence);
++}
+ #endif
+ 
+ void RemoteCompositorIntegrationProxy::prepareForDisplay(uint32_t frameIndex, CompletionHandler<void()>&& completionHandler)
+ {
++#if USE(WGPU_NATIVE)
++    prepareForDisplayWithFence(frameIndex);
++#else
+     auto sendResult = sendSync(Messages::RemoteCompositorIntegration::PrepareForDisplay(frameIndex));
+     UNUSED_VARIABLE(sendResult);
+     protect(m_presentationContext)->present(frameIndex);
++#endif
+ 
+     completionHandler();
+ }
+ 
+ void RemoteCompositorIntegrationProxy::paintCompositedResultsToCanvas(WebCore::ImageBuffer& buffer, uint32_t bufferIndex)
+ {
++#if USE(WGPU_NATIVE)
++    auto result = sendSync(Messages::RemoteCompositorIntegration::PaintCompositedResultsToCanvas(bufferIndex));
++    auto [handle] = result.takeReplyOr(std::nullopt);
++    if (auto bitmap = WebCore::ShareableBitmap::createReadOnly(WTF::move(handle))) {
++        auto& context = buffer.context();
++        WebCore::GraphicsContextStateSaver saver(context);
++        context.setCompositeOperation(WebCore::CompositeOperator::Copy);
++        (*bitmap)->paint(context, { }, (*bitmap)->bounds());
++    }
++#else
+     buffer.flushDrawingContext();
+     auto sendResult = sendSync(Messages::RemoteCompositorIntegration::PaintCompositedResultsToCanvas(buffer.renderingResourceIdentifier(), bufferIndex));
+     UNUSED_VARIABLE(sendResult);
++#endif
+ }
+ 
+ void RemoteCompositorIntegrationProxy::withDisplayBufferAsNativeImage(uint32_t, Function<void(WebCore::NativeImage*)>)
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteCompositorIntegrationProxy.h b/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteCompositorIntegrationProxy.h
+index 9f5bdee..c2b0ec5 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteCompositorIntegrationProxy.h
++++ b/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemoteCompositorIntegrationProxy.h
+@@ -94,6 +94,9 @@ private:
+ 
+ #if PLATFORM(COCOA)
+     Vector<MachSendRight> recreateRenderBuffers(int width, int height, WebCore::DestinationColorSpace&&, WebCore::AlphaPremultiplication, WebCore::WebGPU::TextureFormat, unsigned bufferCount, WebCore::WebGPU::Device&) override;
++#elif USE(WGPU_NATIVE)
++    Vector<WebCore::DMABufBufferAttributes> recreateRenderBuffers(int, int, unsigned, WebCore::WebGPU::Device&) final;
++    std::optional<WTF::UnixFileDescriptor> prepareForDisplayWithFence(uint32_t) final;
+ #endif
+ 
+     void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void()>&&) override;
+diff --git a/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemotePresentationContextProxy.cpp b/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemotePresentationContextProxy.cpp
+index 970a7ea..af05a12 100644
+--- a/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemotePresentationContextProxy.cpp
++++ b/Source/WebKit/WebProcess/GPU/graphics/WebGPU/RemotePresentationContextProxy.cpp
+@@ -71,17 +71,24 @@ RefPtr<WebCore::WebGPU::Texture> RemotePresentationContextProxy::getCurrentTextu
+     if (frameIndex >= textureCount)
+         return nullptr;
+ 
+-    if (!m_currentTexture[frameIndex]) {
+-        auto identifier = WebGPUIdentifier::generate();
+-        auto sendResult = send(Messages::RemotePresentationContext::GetCurrentTexture(identifier, frameIndex));
+-        if (sendResult != IPC::Error::NoError)
+-            return nullptr;
+-
+-        m_currentTexture[frameIndex] = RemoteTextureProxy::create(protect(root()), m_convertToBackingContext, identifier, true);
+-    } else
++#if !USE(WGPU_NATIVE)
++    if (m_currentTexture[frameIndex]) {
+         protect(m_currentTexture[frameIndex])->undestroy();
+-
++        return m_currentTexture[frameIndex];
++    }
++#endif
++    auto identifier = WebGPUIdentifier::generate();
++    auto result = send(Messages::RemotePresentationContext::GetCurrentTexture(identifier, frameIndex));
++    if (result != IPC::Error::NoError)
++        return nullptr;
++#if USE(WGPU_NATIVE)
++    // Pool the DMA-BUF, but keep expired texture and view identities expired.
++    // GPUPresentationContext caches this proxy for the duration of the frame.
++    return RemoteTextureProxy::create(protect(root()), m_convertToBackingContext, identifier, false);
++#else
++    m_currentTexture[frameIndex] = RemoteTextureProxy::create(protect(root()), m_convertToBackingContext, identifier, true);
+     return m_currentTexture[frameIndex];
++#endif
+ }
+ 
+ void RemotePresentationContextProxy::present(uint32_t frameIndex, bool presentToGPUProcess)
+diff --git a/Source/cmake/OptionsWPE.cmake b/Source/cmake/OptionsWPE.cmake
+index 094c4b4..75aa9be 100644
+--- a/Source/cmake/OptionsWPE.cmake
++++ b/Source/cmake/OptionsWPE.cmake
+@@ -116,6 +116,7 @@ WEBKIT_OPTION_DEFINE(USE_LIBBACKTRACE "Whether to enable usage of libbacktrace."
+ WEBKIT_OPTION_DEFINE(USE_LIBDRM "Whether to enable usage of libdrm." PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(USE_LIBHYPHEN "Whether to enable the default automatic hyphenation implementation." PUBLIC ON)
+ WEBKIT_OPTION_DEFINE(USE_SKIA_OPENTYPE_SVG "Whether to use the Skia built-in support for OpenType SVG fonts." PUBLIC ON)
++WEBKIT_OPTION_DEFINE(USE_WGPU_NATIVE "Use wgpu-native for WebGPU in the GPU process." PUBLIC OFF)
+ WEBKIT_OPTION_DEFINE(USE_VULKAN "Whether to build support to use Vulkan." PUBLIC ${ENABLE_EXPERIMENTAL_FEATURES})
+ 
+ # Private options specific to the WPE port.
+@@ -155,6 +156,8 @@ endif ()
+ WEBKIT_OPTION_DEFAULT_PORT_VALUE(USE_SKIA PRIVATE ON)
+ 
+ WEBKIT_OPTION_DEPEND(ENABLE_GPU_PROCESS USE_GBM)
++WEBKIT_OPTION_DEPEND(USE_WGPU_NATIVE ENABLE_GPU_PROCESS)
++WEBKIT_OPTION_CONFLICT(USE_WGPU_NATIVE ENABLE_WEBGPU)
+ WEBKIT_OPTION_DEPEND(ENABLE_WPE_PLATFORM_DRM USE_GBM)
+ WEBKIT_OPTION_DEPEND(USE_GBM USE_LIBDRM)
+ WEBKIT_OPTION_DEPEND(USE_EXTERNAL_HOLEPUNCH ENABLE_VIDEO)
+-- 
+2.49.0
+

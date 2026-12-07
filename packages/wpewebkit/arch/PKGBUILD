@@ -5,11 +5,12 @@
 # Based on Arch extra/wpewebkit 2.54.4-1 (360091f7294d) and ALARM's
 # armv7h changes (45e46525aa08). Hasher.pm produces identical IDL tables
 # on 32- and 64-bit Perl. The Skia backport skips filters outside damage.
+# The WPE WebGPU backend uses Vulkan, available on our aarch64 targets.
 
 pkgname=wpewebkit
 epoch=1
 pkgver=2.54.4
-pkgrel=4
+pkgrel=5
 pkgdesc="Embeddable web content engine"
 url="https://wpewebkit.org"
 arch=('aarch64' 'armv7h')
@@ -90,6 +91,8 @@ depends=(
   xdg-dbus-proxy
   zlib
 )
+# Also supplies the headers used by the dlopen backend at build time.
+depends_aarch64=(wgpu-native)
 makedepends=(
   clang
   cmake
@@ -119,11 +122,17 @@ source=(
   0001-bindings-Hasher.pm-32-bit-Perl.patch
   0001-skia-skip-filters-outside-damage.patch
   0002-threaded-compositor-video-callbacks-and-async-purge.patch
+  0010-webgpu-wgpu-core.patch
+  0011-webgpu-wgpu-graphics.patch
+  0012-webgpu-wpe-presentation-sandbox-build.patch
 )
 sha256sums=('1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7'
             '2c97d776ca89c7e77daf9f72f51bfcaf5aceda9dbd3e8a56381ea9073cad5060'
             '9ed629243243b08f34cc5672cc4e071292ce678ff0b6be5dfb5b8d31e7c0bc7e'
-            'c6bcbb651b0b3f8c48cf621f6873d563574fe2691d8344cbb8aff93a54638181')
+            'c6bcbb651b0b3f8c48cf621f6873d563574fe2691d8344cbb8aff93a54638181'
+            'cbd4778b2dbefa58436768e70bdc8b2aa51dd32b20cd22172ea2b04db6977087'
+            'ded7822ea6880d069e7ff4195af6a93d756cb67d852ecc9871c102147d93bed2'
+            'e04e6299dd89da2a8136fea8e789e52402a0c6d9ef49cce37cdd0135b196e2b3')
 
 prepare() {
   cd wpewebkit-$pkgver
@@ -160,6 +169,7 @@ build() {
     -D ENABLE_MINIBROWSER=ON
     -D ENABLE_SPEECH_SYNTHESIS=OFF
     -D ENABLE_WPE_LEGACY_API=OFF
+    -D ENABLE_WEBGPU=OFF
     -D ENABLE_WPE_PLATFORM=ON
     -D PORT=WPE
     -D USE_FLITE=OFF
@@ -170,7 +180,11 @@ build() {
   CFLAGS="${CFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
   CXXFLAGS="${CXXFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
 
-  if [[ $CARCH == armv7h ]]; then
+  if [[ $CARCH == aarch64 ]]; then
+    cmake_options+=(-D USE_WGPU_NATIVE=ON)
+  else
+    # The armv7h SGX driver has no Vulkan implementation.
+    cmake_options+=(-D USE_WGPU_NATIVE=OFF)
     CFLAGS="${CFLAGS//neon/vfpv3}"
     CXXFLAGS="${CXXFLAGS//neon/vfpv3}"
     LDFLAGS+=" -Wl,--no-keep-memory"
