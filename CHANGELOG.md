@@ -15,8 +15,8 @@ to `main` publishes every changed version at once, so when merging, rename
 ### omaweb 0.1.0-1
 
 - Omaweb, a very light browser for the low-spec devices, the boards where
-  Firefox is too heavy to be usable, is in [orchard] for every board. It
-  follows Omaweb's releases: nothing is published before its first one.
+  Firefox is too heavy to be usable, is in [orchard] for every board, from
+  its first release, 0.1.0. It follows Omaweb's releases.
 
 ### omarchy-a 0.4.10-6
 

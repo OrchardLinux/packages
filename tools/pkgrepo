@@ -388,7 +388,10 @@ def bump_one(name, tag=None):
     path = PACKAGES / name / BASES['arch']['recipe']
     text = path.read_text()
     current = recipe(name)['pkgver']
-    if vercmp(release_pkgver(new), current) <= 0:
+    # A package waiting for its first release may already carry that release's
+    # version (the recipe was written for it): the release still moves the pin.
+    order = vercmp(release_pkgver(new), current)
+    if order < 0 or (order == 0 and not waiting(name)):
         print(f'{name}: {repository} {new} is not newer than the published {current}; staying')
         return False
     commit = api(f'repos/{repository}/commits/{new}')['sha']

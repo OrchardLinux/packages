@@ -1,13 +1,11 @@
 # Omaweb, the very light browser for Omarchy A's low-spec devices, from
 # OrchardLinux/omaweb, which keeps this recipe (pkgbuild/packages-recipe) and
 # builds it from each of its commits with this repository's builder. It follows
-# omaweb's releases: until the first one, source.json pins no tag and nothing
-# is built or published here; the pinned commit is what local image builds
-# (orchard build --packages) take. tools/pkgrepo bump writes _commit, pkgver,
-# pkgrel and the archive's checksum when a release moves it (../source.json).
+# omaweb's releases (source.json's tag): tools/pkgrepo bump writes _commit,
+# pkgver, pkgrel and the archive's checksum when a new release moves it.
 
 pkgname=omaweb
-_commit=bf7c0165f21e79f1ef05da08fef6b92600809c50
+_commit=2ad0c464269c661a8a9e170f3f41d429029697a7
 pkgver=0.1.0
 pkgrel=1
 pkgdesc="Very light touch browser for Omarchy A's low-spec devices (Qt Quick, WPE WebKit)"
@@ -18,7 +16,7 @@ license=('MIT' 'CC-BY-3.0')
 depends=('qt6-base' 'qt6-declarative' 'wpewebkit' 'hicolor-icon-theme')
 makedepends=('cmake' 'ninja' 'pkgconf')
 source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('60d470ca30217a5e0929a54e18de757c6fc86c8e7d38e2752062fd3c2d4a55d6')
+sha256sums=('136bd4653874b5085d7b7e66b7a20b49c536bdbcaebe006eedfc0cfec80779bf')
 
 build() {
     cmake -S "omaweb-${_commit}" -B build -G Ninja \

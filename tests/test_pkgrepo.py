@@ -415,6 +415,24 @@ class Releases(unittest.TestCase):
                 self.assertEqual(pkgrepo.recipe('omactivity')['version'], '9.9.9-1')
 
 
+    def test_a_first_release_of_the_recipes_own_version_moves_the_pin(self):
+        # A recipe written for 0.1.0 that waits for its first release: v0.1.0 pins it.
+        with tempfile.TemporaryDirectory() as directory:
+            packages = Path(directory)
+            shutil.copytree(ROOT / 'packages/omactivity', packages / 'omactivity')
+            source = pkgrepo.json.loads((packages / 'omactivity/source.json').read_text())
+            version = source.pop('version')
+            del source['tag']
+            (packages / 'omactivity/source.json').write_text(pkgrepo.json.dumps(source))
+            with mock.patch.object(pkgrepo, 'PACKAGES', packages), self.answers(['v' + version]), \
+                    mock.patch.object(pkgrepo, 'fetch', return_value=b'archive'), mock.patch('sys.stdout', io.StringIO()):
+                self.assertTrue(pkgrepo.waiting('omactivity'))
+                self.assertTrue(pkgrepo.bump_one('omactivity'))
+                self.assertFalse(pkgrepo.waiting('omactivity'))
+                pkgrepo.check()
+                self.assertEqual(pkgrepo.pin('omactivity')['tag'], 'v' + version)
+                self.assertEqual(pkgrepo.recipe('omactivity')['version'], version + '-1')
+
 class Publish(unittest.TestCase):
     def test_an_apk_index_names_its_files_signed_or_not(self):
         for signed in (True, False):
