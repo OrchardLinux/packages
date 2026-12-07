@@ -1,0 +1,9 @@
+{
+  "repository": "OrchardLinux/camera",
+  "version_file": "CMakeLists.txt",
+  "version_pattern": "^project\\(omacam VERSION ([0-9.]+)",
+  "commit": "ae4dc5a6f19f10d64661ffe2aa02588aadb3e252",
+  "url": "https://github.com/OrchardLinux/camera/archive/ae4dc5a6f19f10d64661ffe2aa02588aadb3e252.tar.gz",
+  "sha256": "0d69c24935614c285e4140a9da207dcafe1e10dca0ea4a2aadbaf886905ba143",
+  "track": "releases"
+}

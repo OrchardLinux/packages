@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omacam 0.1.0-1
+
+- Camera, the camera app on Qt (the live picture of the device's cameras,
+  a shutter that saves full-size photos to Pictures, front/back and 1×/2×),
+  is in [orchard] for every board. It follows Camera's releases: nothing is
+  published before its first one.
+
 ## 2026-12-07
 
 ### omarchy-a 0.4.10-6
