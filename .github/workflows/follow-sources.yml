@@ -14,6 +14,10 @@ name: Follow sources
 #   {"repo": "OrchardLinux/orchard", "tag": "vX"}, otherwise when a scheduled
 #   run finds orchard's latest release newer than their pin. A tag older than
 #   the pin moves nothing;
+# - orchard published a dev build whose platform layer differs from the pinned
+#   one: the dev kernel packages (linux-orchard-dev-PLATFORM) move to it
+#   (`tools/pkgrepo orchard-dev`). At once on `source-updated` with
+#   {"repo": "OrchardLinux/orchard"}, which orchard's dev build sends;
 # - a source repository that an iOS package follows (packages/NAME/ios/package.json)
 #   made a release with that package's .deb files: the pin moves to it
 #   (`tools/iosrepo follow`), committed the same way, and the build publishes
