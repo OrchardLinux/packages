@@ -5,8 +5,9 @@
   pkgrepo plan [--package NAME]       which packages the published repositories lack (JSON for CI)
   pkgrepo local --arch ARCH NAME...   for a local build of NAME...: their build order, and which of them
                                       the published repository lacks as recipe stands (JSON)
-  pkgrepo record [--base B] STATE NAME...
+  pkgrepo record [--base B] [--files DIR] STATE NAME...
                                       note the recipes the named packages were built from in STATE
+                                      (with DIR: also each package file's name, size and SHA-256)
   pkgrepo bump [--repository R] [--package NAME] [--tag TAG]
                                       move pins to their source's newest release (orchard's
                                       kernel packages included)
@@ -328,7 +329,16 @@ def record(args):
     path = Path(args.state)
     recorded = json.loads(path.read_text()) if path.is_file() else {}
     for name in args.names:
-        recorded[name] = {'version': recipe(name, args.base)['version'], 'recipe': recipe_digest(name, args.base)}
+        built = recipe(name, args.base)
+        recorded[name] = {'version': built['version'], 'recipe': recipe_digest(name, args.base)}
+        if args.files:
+            # The file, so an installer can check a package it downloads (apk's index has no SHA-256).
+            pattern = f'{name}-{built["version"]}.apk' if args.base == 'alpine' else f'{name}-{built["version"]}-*.pkg.tar.zst'
+            found = sorted(Path(args.files).glob(pattern))
+            if len(found) != 1:
+                fail(f'{name}: {len(found)} files match {pattern} in {args.files}')
+            data = found[0].read_bytes()
+            recorded[name].update(file=found[0].name, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
     for name in set(recorded) - set(names(args.base)):
         del recorded[name]
     path.write_text(json.dumps(recorded, indent=2, sort_keys=True) + '\n')
@@ -663,6 +673,7 @@ def main():
     sub.set_defaults(run=local)
     sub = commands.add_parser('record')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
+    sub.add_argument('--files', help='the directory holding the built package files: record each one\'s file, size and SHA-256')
     sub.add_argument('state')
     sub.add_argument('names', nargs='*')
     sub.set_defaults(run=record)

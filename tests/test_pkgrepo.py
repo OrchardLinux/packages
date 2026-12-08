@@ -582,3 +582,26 @@ class OrchardDev(unittest.TestCase):
             pkgrepo.os.environ['GITHUB_OUTPUT'] = github.name
             pkgrepo.bump(SimpleNamespace(repository='OrchardLinux/orchard', package=None, tag=None))
             self.assertEqual(github.read(), 'moved=' + ' '.join(DEV) + '\n')
+
+
+class Record(unittest.TestCase):
+    def test_record_notes_each_package_files_checksum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files, state = Path(tmp), Path(tmp) / 'built.json'
+            version = pkgrepo.recipe('linux-orchard-dev-apple-16k', 'alpine')['version']
+            apk = files / f'linux-orchard-dev-apple-16k-{version}.apk'
+            apk.write_bytes(b'apk data')
+            arch_version = pkgrepo.recipe('linux-orchard-dev-apple-16k')['version']
+            pkg = files / f'linux-orchard-dev-apple-16k-{arch_version}-aarch64.pkg.tar.zst'
+            pkg.write_bytes(b'pacman data')
+            with mock.patch('sys.stdout', io.StringIO()):
+                pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='alpine', files=tmp))
+            entry = json.loads(state.read_text())['linux-orchard-dev-apple-16k']
+            self.assertEqual((entry['file'], entry['bytes'], entry['sha256']),
+                             (apk.name, 8, hashlib.sha256(b'apk data').hexdigest()))
+            state.unlink()
+            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=tmp))
+            self.assertEqual(json.loads(state.read_text())['linux-orchard-dev-apple-16k']['file'], pkg.name)
+            # Without --files, as before.
+            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=None))
+            self.assertNotIn('sha256', json.loads(state.read_text())['linux-orchard-dev-apple-16k'])

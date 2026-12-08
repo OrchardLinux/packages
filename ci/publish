@@ -83,7 +83,7 @@ See the README for the whole pacman.conf entry."
     (( ! ${#packages[@]} )) || repo-add "$@" orchard.db.tar.gz "${packages[@]}"
   ' repo-add "${sign[@]}"
   sudo chown -R "$(id -u):$(id -g)" "$work/new"
-  python3 "$repo/tools/pkgrepo" record --base arch "$work/new/built.json" "${names[@]}"
+  python3 "$repo/tools/pkgrepo" record --base arch --files "$work/new" "$work/new/built.json" "${names[@]}"
 
   shopt -s nullglob
   uploads=("$work"/new/*.pkg.tar.zst "$work"/new/*.pkg.tar.zst.sig)
@@ -155,7 +155,7 @@ See the README."
     abuild-sign -k /keys/orchard.rsa -p orchard.rsa.pub APKINDEX.tar.gz
   '
   sudo chown -R "$(id -u):$(id -g)" "$work/new"
-  python3 "$repo/tools/pkgrepo" record --base alpine "$work/new/built.json" "${names[@]}"
+  python3 "$repo/tools/pkgrepo" record --base alpine --files "$work/new" "$work/new/built.json" "${names[@]}"
   gh release upload "$tag" --clobber "$work"/new/*.apk
   gh release upload "$tag" --clobber "$work/new/APKINDEX.tar.gz" "$work/new/built.json"
   mapfile -t assets < <(gh release view "$tag" --json assets --jq '.assets[].name')
