@@ -339,6 +339,13 @@ def record(args):
                 fail(f'{name}: {len(found)} files match {pattern} in {args.files}')
             data = found[0].read_bytes()
             recorded[name].update(file=found[0].name, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            # A release's kernel package stays for good: `orchard install --orchard vX` installs it.
+            if args.kernels and 'orchard' in pin(name):
+                kernels = Path(args.kernels)
+                kept = json.loads(kernels.read_text()) if kernels.is_file() else {}
+                entry = {key: recorded[name][key] for key in ('file', 'bytes', 'sha256')}
+                kept.setdefault(name, {})[built['version']] = entry
+                kernels.write_text(json.dumps(kept, indent=2, sort_keys=True) + '\n')
     for name in set(recorded) - set(names(args.base)):
         del recorded[name]
     path.write_text(json.dumps(recorded, indent=2, sort_keys=True) + '\n')
@@ -488,6 +495,9 @@ def prune(args):
     for path in args.index:
         if Path(path).is_file():
             keep |= {filename for _, filename in entries(Path(path).read_bytes(), args.base).values()}
+    # The releases' kernel packages (kernels.json) stay for good.
+    if args.kept and Path(args.kept).is_file():
+        keep |= {row['file'] for versions in json.loads(Path(args.kept).read_text()).values() for row in versions.values()}
     for asset in args.assets:
         package = '.pkg.tar.' in asset if args.base == 'arch' else asset.endswith('.apk')
         if package and asset.removesuffix('.sig') not in keep:
@@ -674,6 +684,7 @@ def main():
     sub = commands.add_parser('record')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
     sub.add_argument('--files', help='the directory holding the built package files: record each one\'s file, size and SHA-256')
+    sub.add_argument('--kernels', help='kernels.json: every release kernel package ever published, kept for good')
     sub.add_argument('state')
     sub.add_argument('names', nargs='*')
     sub.set_defaults(run=record)
@@ -691,6 +702,7 @@ def main():
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
     sub.add_argument('--index', nargs='+', required=True)
     sub.add_argument('--assets', nargs='*', default=[])
+    sub.add_argument('--kept', help='kernels.json: package files that stay whatever the index says')
     sub.set_defaults(run=prune)
     sub = commands.add_parser('dropped')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')

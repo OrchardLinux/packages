@@ -166,6 +166,12 @@ hardware defaults builds nothing. By hand: `tools/pkgrepo orchard-dev
 [dev-YYYYMMDD.HHMM]`. They provide and conflict as the release packages do, so
 the channel of a tablet is which of the two it has installed.
 
+Every release kernel package published stays for good: the publish lists
+it in the repository's `kernels.json` (file, size, SHA-256, by package and
+version) and never prunes it, so `orchard install --orchard v0.4.0` can
+install that release's kernel package long after newer ones replaced it in
+the index. Dev kernel packages are not kept.
+
 How the packages write boot entries is orchard's
 [boot contract](https://github.com/OrchardLinux/orchard/blob/main/docs/boot-contract.md#kernel-packages).
 

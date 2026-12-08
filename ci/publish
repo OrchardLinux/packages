@@ -47,12 +47,13 @@ See the README for the whole pacman.conf entry."
   fi
   work=$(mktemp -d)
   mkdir "$work/old" "$work/new"
-  for file in orchard.db orchard.files built.json; do
+  for file in orchard.db orchard.files built.json kernels.json; do
     gh release download "$tag" --pattern "$file" --dir "$work/old" 2>/dev/null || true
   done
   [[ ! -f $work/old/orchard.db ]] || cp "$work/old/orchard.db" "$work/new/orchard.db.tar.gz"
   [[ ! -f $work/old/orchard.files ]] || cp "$work/old/orchard.files" "$work/new/orchard.files.tar.gz"
   [[ ! -f $work/old/built.json ]] || cp "$work/old/built.json" "$work/new/built.json"
+  [[ ! -f $work/old/kernels.json ]] || cp "$work/old/kernels.json" "$work/new/kernels.json"
   (( ! ${#packages[@]} )) || cp "${packages[@]}" "$work/new/"
   # The artifact's directory names the package (ci/container-build checked it).
   names=()
@@ -83,7 +84,7 @@ See the README for the whole pacman.conf entry."
     (( ! ${#packages[@]} )) || repo-add "$@" orchard.db.tar.gz "${packages[@]}"
   ' repo-add "${sign[@]}"
   sudo chown -R "$(id -u):$(id -g)" "$work/new"
-  python3 "$repo/tools/pkgrepo" record --base arch --files "$work/new" "$work/new/built.json" "${names[@]}"
+  python3 "$repo/tools/pkgrepo" record --base arch --files "$work/new" --kernels "$work/new/kernels.json" "$work/new/built.json" "${names[@]}"
 
   shopt -s nullglob
   uploads=("$work"/new/*.pkg.tar.zst "$work"/new/*.pkg.tar.zst.sig)
@@ -96,11 +97,12 @@ See the README for the whole pacman.conf entry."
     [[ ! -f $work/new/$name.tar.gz.sig ]] || cp "$work/new/$name.tar.gz.sig" "$work/index/$name.sig"
   done
   cp "$work/new/built.json" "$work/index/"
+  [[ ! -f $work/new/kernels.json ]] || cp "$work/new/kernels.json" "$work/index/"
   gh release upload "$tag" --clobber "$work"/index/*
   shopt -u nullglob
 
   mapfile -t assets < <(gh release view "$tag" --json assets --jq '.assets[].name')
-  mapfile -t stale < <(python3 "$repo/tools/pkgrepo" prune --base arch \
+  mapfile -t stale < <(python3 "$repo/tools/pkgrepo" prune --base arch --kept "$work/index/kernels.json" \
     --index "$work/index/orchard.db" "$work/old/orchard.db" --assets "${assets[@]}")
   for asset in "${stale[@]}"; do
     gh release delete-asset "$tag" "$asset" --yes
@@ -125,10 +127,11 @@ See the README."
   fi
   work=$(mktemp -d)
   mkdir "$work/old" "$work/new"
-  for file in APKINDEX.tar.gz built.json; do
+  for file in APKINDEX.tar.gz built.json kernels.json; do
     gh release download "$tag" --pattern "$file" --dir "$work/old" 2>/dev/null || true
   done
   [[ ! -f $work/old/built.json ]] || cp "$work/old/built.json" "$work/new/built.json"
+  [[ ! -f $work/old/kernels.json ]] || cp "$work/old/kernels.json" "$work/new/kernels.json"
   cp "${packages[@]}" "$work/new/"
   names=()
   for package in "${packages[@]}"; do
@@ -155,11 +158,12 @@ See the README."
     abuild-sign -k /keys/orchard.rsa -p orchard.rsa.pub APKINDEX.tar.gz
   '
   sudo chown -R "$(id -u):$(id -g)" "$work/new"
-  python3 "$repo/tools/pkgrepo" record --base alpine --files "$work/new" "$work/new/built.json" "${names[@]}"
+  python3 "$repo/tools/pkgrepo" record --base alpine --files "$work/new" --kernels "$work/new/kernels.json" "$work/new/built.json" "${names[@]}"
   gh release upload "$tag" --clobber "$work"/new/*.apk
   gh release upload "$tag" --clobber "$work/new/APKINDEX.tar.gz" "$work/new/built.json"
+  [[ ! -f $work/new/kernels.json ]] || gh release upload "$tag" --clobber "$work/new/kernels.json"
   mapfile -t assets < <(gh release view "$tag" --json assets --jq '.assets[].name')
-  mapfile -t stale < <(python3 "$repo/tools/pkgrepo" prune --base alpine \
+  mapfile -t stale < <(python3 "$repo/tools/pkgrepo" prune --base alpine --kept "$work/new/kernels.json" \
     --index "$work/new/APKINDEX.tar.gz" "$work/old/APKINDEX.tar.gz" --assets "${assets[@]}")
   for asset in "${stale[@]}"; do
     gh release delete-asset "$tag" "$asset" --yes

@@ -452,7 +452,7 @@ class Publish(unittest.TestCase):
             old.write_bytes(apkindex([('linux-orchard-apple-16k', '0.4.0-r0')]))
             output = io.StringIO()
             with mock.patch('sys.stdout', output):
-                pkgrepo.prune(mock.Mock(base='alpine', index=[str(new), str(old)], assets=[
+                pkgrepo.prune(mock.Mock(base='alpine', kept=None, index=[str(new), str(old)], assets=[
                     'APKINDEX.tar.gz', 'built.json', 'linux-orchard-apple-16k-0.3.0-r0.apk',
                     'linux-orchard-apple-16k-0.4.0-r0.apk', 'linux-orchard-apple-16k-0.5.0-r0.apk']))
         self.assertEqual(output.getvalue().split(), ['linux-orchard-apple-16k-0.3.0-r0.apk'])
@@ -464,7 +464,7 @@ class Publish(unittest.TestCase):
             old.write_bytes(index([('labwc', '1:0.20.2-2', 'labwc-1.0.20.2-2-aarch64.pkg.tar.zst')]))
             output = io.StringIO()
             with mock.patch('sys.stdout', output):
-                pkgrepo.prune(mock.Mock(base='arch', index=[str(new), str(old), str(Path(directory, 'none'))], assets=[
+                pkgrepo.prune(mock.Mock(base='arch', kept=None, index=[str(new), str(old), str(Path(directory, 'none'))], assets=[
                     'orchard.db', 'built.json', 'labwc-1.0.20.2-1-aarch64.pkg.tar.zst',
                     'labwc-1.0.20.2-2-aarch64.pkg.tar.zst', 'labwc-1.0.20.2-3-aarch64.pkg.tar.zst']))
         self.assertEqual(output.getvalue().split(), ['labwc-1.0.20.2-1-aarch64.pkg.tar.zst'])
@@ -595,13 +595,36 @@ class Record(unittest.TestCase):
             pkg = files / f'linux-orchard-dev-apple-16k-{arch_version}-aarch64.pkg.tar.zst'
             pkg.write_bytes(b'pacman data')
             with mock.patch('sys.stdout', io.StringIO()):
-                pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='alpine', files=tmp))
+                pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='alpine', files=tmp, kernels=None))
             entry = json.loads(state.read_text())['linux-orchard-dev-apple-16k']
             self.assertEqual((entry['file'], entry['bytes'], entry['sha256']),
                              (apk.name, 8, hashlib.sha256(b'apk data').hexdigest()))
             state.unlink()
-            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=tmp))
+            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=tmp, kernels=None))
             self.assertEqual(json.loads(state.read_text())['linux-orchard-dev-apple-16k']['file'], pkg.name)
             # Without --files, as before.
-            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=None))
+            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=None, kernels=None))
             self.assertNotIn('sha256', json.loads(state.read_text())['linux-orchard-dev-apple-16k'])
+
+
+class KeptKernels(unittest.TestCase):
+    def test_release_kernel_packages_are_kept_for_good(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files, state, kept = Path(tmp), Path(tmp) / 'built.json', Path(tmp) / 'kernels.json'
+            version = pkgrepo.recipe('linux-orchard-apple-16k')['version']
+            pkg = files / f'linux-orchard-apple-16k-{version}-aarch64.pkg.tar.zst'
+            pkg.write_bytes(b'release kernel')
+            dev_version = pkgrepo.recipe('linux-orchard-dev-apple-16k')['version']
+            (files / f'linux-orchard-dev-apple-16k-{dev_version}-aarch64.pkg.tar.zst').write_bytes(b'dev kernel')
+            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-apple-16k', 'linux-orchard-dev-apple-16k'],
+                                           base='arch', files=tmp, kernels=str(kept)))
+            listed = json.loads(kept.read_text())
+            self.assertEqual(list(listed), ['linux-orchard-apple-16k'], 'dev builds are not kept')
+            self.assertEqual(listed['linux-orchard-apple-16k'][version]['sha256'], hashlib.sha256(b'release kernel').hexdigest())
+            # prune leaves a kept file even when no index names it any more.
+            empty = Path(tmp) / 'orchard.db'
+            empty.write_bytes(index([]))
+            with mock.patch('sys.stdout', io.StringIO()) as out:
+                pkgrepo.prune(SimpleNamespace(base='arch', index=[str(empty)], kept=str(kept),
+                                              assets=[pkg.name, 'old-1-1-aarch64.pkg.tar.zst']))
+            self.assertEqual(out.getvalue().split(), ['old-1-1-aarch64.pkg.tar.zst'])
