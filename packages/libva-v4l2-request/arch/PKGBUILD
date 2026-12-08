@@ -3,11 +3,16 @@
 # speaks VA-API reach orchard's hardware video decoders through it. Its
 # repository offers no source archive, so the pinned commit's tree is beside
 # this recipe (git archive, prefix libva-v4l2_request-COMMIT/).
+#
+# The patch in ../patches keeps a surface's decoded picture when its context
+# is destroyed while the surface is still in use: the last frames of a stream
+# and those before a change of resolution came out black, and FFmpeg crashed
+# or failed at the end of a decode.
 
 pkgname=libva-v4l2-request
 _commit=cac6ece0e23ac1f944dd3af266680aff0c3184df
 pkgver=1.2.r2.cac6ece
-pkgrel=1
+pkgrel=2
 pkgdesc="VA-API driver for V4L2 stateless video decoders"
 url="https://xff.cz/git/libva-v4l2_request"
 license=('GPL-3.0-only')
@@ -15,8 +20,15 @@ arch=('aarch64')
 options=('!lto' '!debug')
 depends=('glibc' 'libdrm' 'libva')
 makedepends=('linux-api-headers' 'meson' 'ninja')
-source=('libva-v4l2_request-1.2-2-gcac6ece.tar.gz')
-sha256sums=('da289b5af9ef4a0090cbbb860f609c5d6cbde21a5fe9845f68f52089d01fdc08')
+source=('libva-v4l2_request-1.2-2-gcac6ece.tar.gz'
+        '0001-destroy-context-keeps-pictures.patch')
+sha256sums=('da289b5af9ef4a0090cbbb860f609c5d6cbde21a5fe9845f68f52089d01fdc08'
+            '471d151966ec6fe9c76258e276e73b9546eea92560504ee563dd35d400c79904')
+
+prepare() {
+	patch --batch --fuzz=0 -d "libva-v4l2_request-${_commit}" -p1 \
+		-i "${srcdir}/0001-destroy-context-keeps-pictures.patch"
+}
 
 build() {
 	arch-meson "libva-v4l2_request-${_commit}" build

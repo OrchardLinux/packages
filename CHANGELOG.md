@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### libva-v4l2-request 1.2.r2.cac6ece-2
+
+- Videos decoded in hardware through VA-API keep their last frames. Those
+  frames came out black at the end of a video and just before a change of
+  resolution, as happens in adaptive streaming. FFmpeg no longer crashes or
+  stops with an input/output error at the end of a hardware decode.
+
 ### omarchy-a 0.4.10-7
 
 - Omaweb, the very light browser, and Camera come with Omarchy A on every
