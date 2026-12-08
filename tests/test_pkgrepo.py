@@ -452,7 +452,7 @@ class Publish(unittest.TestCase):
             old.write_bytes(apkindex([('linux-orchard-apple-16k', '0.4.0-r0')]))
             output = io.StringIO()
             with mock.patch('sys.stdout', output):
-                pkgrepo.prune(mock.Mock(base='alpine', index=[str(new), str(old)], assets=[
+                pkgrepo.prune(mock.Mock(base='alpine', kept=None, index=[str(new), str(old)], assets=[
                     'APKINDEX.tar.gz', 'built.json', 'linux-orchard-apple-16k-0.3.0-r0.apk',
                     'linux-orchard-apple-16k-0.4.0-r0.apk', 'linux-orchard-apple-16k-0.5.0-r0.apk']))
         self.assertEqual(output.getvalue().split(), ['linux-orchard-apple-16k-0.3.0-r0.apk'])
@@ -464,7 +464,7 @@ class Publish(unittest.TestCase):
             old.write_bytes(index([('labwc', '1:0.20.2-2', 'labwc-1.0.20.2-2-aarch64.pkg.tar.zst')]))
             output = io.StringIO()
             with mock.patch('sys.stdout', output):
-                pkgrepo.prune(mock.Mock(base='arch', index=[str(new), str(old), str(Path(directory, 'none'))], assets=[
+                pkgrepo.prune(mock.Mock(base='arch', kept=None, index=[str(new), str(old), str(Path(directory, 'none'))], assets=[
                     'orchard.db', 'built.json', 'labwc-1.0.20.2-1-aarch64.pkg.tar.zst',
                     'labwc-1.0.20.2-2-aarch64.pkg.tar.zst', 'labwc-1.0.20.2-3-aarch64.pkg.tar.zst']))
         self.assertEqual(output.getvalue().split(), ['labwc-1.0.20.2-1-aarch64.pkg.tar.zst'])
@@ -472,3 +472,159 @@ class Publish(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+DEV = ('linux-orchard-dev-apple-16k', 'linux-orchard-dev-apple-4k', 'linux-orchard-dev-apple-armv7')
+
+
+class OrchardDev(unittest.TestCase):
+    """The dev kernel packages follow orchard's newest dev build, and only where its layer changed."""
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.packages = Path(directory.name)
+        for name in DEV + KERNELS:
+            shutil.copytree(ROOT / 'packages' / name, self.packages / name)
+        self.fetched = []
+
+    def build(self, tag, layers=None, newest=None):
+        """orchard's dev build TAG, as fetch serves it; nightly/latest.json names NEWEST (TAG)."""
+        layers = layers or {f'platform-{p}.tar.gz': f'dev layer {p}'.encode()
+                            for p in ('apple-16k', 'apple-4k', 'apple-armv7')}
+        sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  ./{name}\n' for name, data in layers.items()).encode()
+        releases = 'https://github.com/OrchardLinux/orchard/releases/download/'
+        pointer = json.dumps({'name': newest or tag}).encode()
+
+        def fetch(url, binary=True, **_):
+            self.fetched.append(url)
+            if url == releases + 'nightly/latest.json':
+                data = pointer
+            elif url == f'{releases}{tag}/SHA256SUMS':
+                data = sums
+            else:
+                data = layers[url.removeprefix(f'{releases}{tag}/')]
+            return data if binary else data.decode()
+        return mock.patch.object(pkgrepo, 'fetch', fetch)
+
+    def follow(self, tag=None):
+        with mock.patch.object(pkgrepo, 'PACKAGES', self.packages), mock.patch('sys.stdout', io.StringIO()) as out:
+            moved = pkgrepo.orchard_dev_follow(list(DEV), tag)
+            pkgrepo.check()
+        return moved, out.getvalue()
+
+    def test_the_dev_packages_replace_the_kernel_packages_on_both_bases(self):
+        for platform in ('apple-16k', 'apple-4k', 'apple-armv7'):
+            name = 'linux-orchard-dev-' + platform
+            self.assertEqual(pkgrepo.bases(name), ['arch', 'alpine'])
+            self.assertEqual(pkgrepo.recipe(name)['arch'], pkgrepo.recipe('linux-orchard-' + platform)['arch'])
+            arch = pkgrepo.recipe(name)['text']
+            self.assertIn("provides=('linux-orchard' 'wireless-regdb')", arch)
+            self.assertIn("conflicts=('linux-orchard' 'wireless-regdb')", arch)
+            self.assertIn(f'!linux-orchard-{platform}', pkgrepo.recipe(name, 'alpine')['text'])
+            for hook in ('05-orchard-boot-entries-save.hook', '95-orchard-boot-entries.hook'):
+                self.assertEqual((ROOT / 'packages' / name / 'arch' / hook).read_text(),
+                                 (ROOT / 'packages/linux-orchard-apple-16k/arch' / hook).read_text())
+            for script in ('trigger', 'pre-upgrade', 'pre-deinstall'):
+                self.assertEqual((ROOT / f'packages/{name}/alpine/{name}.{script}').read_text(),
+                                 (ROOT / f'packages/linux-orchard-apple-16k/alpine/linux-orchard-apple-16k.{script}').read_text())
+
+    def test_the_newest_dev_build_moves_every_dev_package(self):
+        with self.build('dev-20991231.2359'):
+            moved, _ = self.follow()
+        self.assertEqual(moved, list(DEV))
+        with mock.patch.object(pkgrepo, 'PACKAGES', self.packages):
+            self.assertEqual(pkgrepo.recipe('linux-orchard-dev-apple-4k')['version'], '20991231.2359-1')
+            self.assertEqual(pkgrepo.recipe('linux-orchard-dev-apple-4k', 'alpine')['version'], '20991231.2359-r0')
+            text = pkgrepo.recipe('linux-orchard-dev-apple-armv7', 'alpine')['text']
+            self.assertIn('_tag=dev-20991231.2359\n', text)
+            self.assertIn(hashlib.sha512(b'dev layer apple-armv7').hexdigest(), text)
+            # The kernel packages of releases stay where they are.
+            self.assertEqual(pkgrepo.recipe('linux-orchard-apple-4k')['version'],
+                             pkgrepo.pin('linux-orchard-apple-4k')['orchard'] + '-1')
+
+    def test_an_unchanged_layer_builds_nothing_again(self):
+        with self.build('dev-20991231.2359'):
+            self.follow()
+        self.fetched.clear()
+        with self.build('dev-20991231.2400'):
+            moved, out = self.follow()
+        self.assertEqual(moved, [])
+        self.assertIn('the same platform-apple-16k.tar.gz', out)
+        # Only the checksums were read, no layer downloaded.
+        self.assertEqual([url.rsplit('/', 1)[1] for url in self.fetched], ['latest.json', 'SHA256SUMS'])
+
+    def test_only_a_changed_layer_moves_its_package(self):
+        with self.build('dev-20991231.2359'):
+            self.follow()
+        changed = {f'platform-{p}.tar.gz': f'dev layer {p}'.encode() for p in ('apple-16k', 'apple-4k', 'apple-armv7')}
+        changed['platform-apple-armv7.tar.gz'] = b'new armv7 kernel'
+        with self.build('dev-21000101.0000', changed):
+            moved, _ = self.follow()
+        self.assertEqual(moved, ['linux-orchard-dev-apple-armv7'])
+
+    def test_no_dev_build_or_an_older_one_moves_nothing(self):
+        for newest in ('nightly-20261208-82f37cb6c114', 'dev-20000101.0000'):
+            with self.build(newest):
+                moved, out = self.follow()
+            self.assertEqual(moved, [], newest)
+        self.assertIn('no dev build yet', self.follow_output_for('nightly-20261208-82f37cb6c114'))
+
+    def follow_output_for(self, newest):
+        with self.build(newest):
+            return self.follow()[1]
+
+    def test_orchards_announcement_moves_the_dev_packages_too(self):
+        def api(path):
+            raise pkgrepo.HTTPError(path, 404, 'none', None, None)
+        with self.build('dev-20991231.2359'), mock.patch.object(pkgrepo, 'api', api), \
+                mock.patch.object(pkgrepo, 'PACKAGES', self.packages), mock.patch('sys.stdout', io.StringIO()), \
+                tempfile.NamedTemporaryFile('r') as github, mock.patch.dict('os.environ', {'GITHUB_OUTPUT': ''}):
+            pkgrepo.os.environ['GITHUB_OUTPUT'] = github.name
+            pkgrepo.bump(SimpleNamespace(repository='OrchardLinux/orchard', package=None, tag=None))
+            self.assertEqual(github.read(), 'moved=' + ' '.join(DEV) + '\n')
+
+
+class Record(unittest.TestCase):
+    def test_record_notes_each_package_files_checksum(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files, state = Path(tmp), Path(tmp) / 'built.json'
+            version = pkgrepo.recipe('linux-orchard-dev-apple-16k', 'alpine')['version']
+            apk = files / f'linux-orchard-dev-apple-16k-{version}.apk'
+            apk.write_bytes(b'apk data')
+            arch_version = pkgrepo.recipe('linux-orchard-dev-apple-16k')['version']
+            pkg = files / f'linux-orchard-dev-apple-16k-{arch_version}-aarch64.pkg.tar.zst'
+            pkg.write_bytes(b'pacman data')
+            with mock.patch('sys.stdout', io.StringIO()):
+                pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='alpine', files=tmp, kernels=None))
+            entry = json.loads(state.read_text())['linux-orchard-dev-apple-16k']
+            self.assertEqual((entry['file'], entry['bytes'], entry['sha256']),
+                             (apk.name, 8, hashlib.sha256(b'apk data').hexdigest()))
+            state.unlink()
+            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=tmp, kernels=None))
+            self.assertEqual(json.loads(state.read_text())['linux-orchard-dev-apple-16k']['file'], pkg.name)
+            # Without --files, as before.
+            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=None, kernels=None))
+            self.assertNotIn('sha256', json.loads(state.read_text())['linux-orchard-dev-apple-16k'])
+
+
+class KeptKernels(unittest.TestCase):
+    def test_release_kernel_packages_are_kept_for_good(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files, state, kept = Path(tmp), Path(tmp) / 'built.json', Path(tmp) / 'kernels.json'
+            version = pkgrepo.recipe('linux-orchard-apple-16k')['version']
+            pkg = files / f'linux-orchard-apple-16k-{version}-aarch64.pkg.tar.zst'
+            pkg.write_bytes(b'release kernel')
+            dev_version = pkgrepo.recipe('linux-orchard-dev-apple-16k')['version']
+            (files / f'linux-orchard-dev-apple-16k-{dev_version}-aarch64.pkg.tar.zst').write_bytes(b'dev kernel')
+            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-apple-16k', 'linux-orchard-dev-apple-16k'],
+                                           base='arch', files=tmp, kernels=str(kept)))
+            listed = json.loads(kept.read_text())
+            self.assertEqual(list(listed), ['linux-orchard-apple-16k'], 'dev builds are not kept')
+            self.assertEqual(listed['linux-orchard-apple-16k'][version]['sha256'], hashlib.sha256(b'release kernel').hexdigest())
+            # prune leaves a kept file even when no index names it any more.
+            empty = Path(tmp) / 'orchard.db'
+            empty.write_bytes(index([]))
+            with mock.patch('sys.stdout', io.StringIO()) as out:
+                pkgrepo.prune(SimpleNamespace(base='arch', index=[str(empty)], kept=str(kept),
+                                              assets=[pkg.name, 'old-1-1-aarch64.pkg.tar.zst']))
+            self.assertEqual(out.getvalue().split(), ['old-1-1-aarch64.pkg.tar.zst'])

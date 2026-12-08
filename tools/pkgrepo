@@ -5,8 +5,9 @@
   pkgrepo plan [--package NAME]       which packages the published repositories lack (JSON for CI)
   pkgrepo local --arch ARCH NAME...   for a local build of NAME...: their build order, and which of them
                                       the published repository lacks as recipe stands (JSON)
-  pkgrepo record [--base B] STATE NAME...
+  pkgrepo record [--base B] [--files DIR] STATE NAME...
                                       note the recipes the named packages were built from in STATE
+                                      (with DIR: also each package file's name, size and SHA-256)
   pkgrepo bump [--repository R] [--package NAME] [--tag TAG]
                                       move pins to their source's newest release (orchard's
                                       kernel packages included)
@@ -17,6 +18,8 @@
   pkgrepo files --base B INDEX        the package files an index names, one per line
   pkgrepo orchard-release VERSION     the kernel packages to orchard's release VERSION (pkgver, checksums);
                                       never back to an older one
+  pkgrepo orchard-dev [TAG]           the dev kernel packages to orchard's newest dev build (or TAG),
+                                      where its platform layer changed
 
 Standard library only. Recipes are per base: packages/NAME/arch/PKGBUILD
 (Arch Linux ARM, pacman) and packages/NAME/alpine/APKBUILD (Alpine, apk). They
@@ -26,7 +29,11 @@ are read here without a shell.
 Packages publish for releases of their sources only: `bump` follows release
 tags. orchard's kernel packages (linux-orchard-PLATFORM) repack an orchard
 release's platform layer; `orchard-release` is their bump, and `bump` runs it
-for orchard's newest release. pkgrepo only edits recipes: makepkg and abuild
+for orchard's newest release. The dev kernel packages (linux-orchard-dev-PLATFORM,
+source.json "dev") repack the layer of orchard's newest dev build, a pre-release
+dev-YYYYMMDD.HHMM whose stamp is their pkgver; `orchard-dev` is their bump, and
+`bump` runs it too. A dev build whose layer is the pinned one moves nothing, so
+a package is built again only when its kernel, initrd or defaults changed. pkgrepo only edits recipes: makepkg and abuild
 build them without it.
 """
 import argparse
@@ -149,6 +156,9 @@ def check(_args=None):
                 fail(f'{name}: pkgver {built["pkgver"]} is not the pinned commit\'s {tracked_pkgver(source)}')
             if 'orchard' in source and built['pkgver'] != source['orchard']:
                 fail(f'{name}: the {base} recipe is not orchard {source["orchard"]}')
+            if 'dev' in source and (built['pkgver'] != source['pkgver'] or
+                                    not re.search(rf'^_tag={re.escape(source["dev"])}$', built['text'], re.M)):
+                fail(f'{name}: the {base} recipe is not orchard\'s {source["dev"]} at pkgver {source["pkgver"]}')
             if not built['arch']:
                 fail(f'{name}: the {base} recipe builds for none of {", ".join(BASES[base]["arches"])}')
     print('Recipes agree with their pins:', ', '.join(names()))
@@ -319,7 +329,23 @@ def record(args):
     path = Path(args.state)
     recorded = json.loads(path.read_text()) if path.is_file() else {}
     for name in args.names:
-        recorded[name] = {'version': recipe(name, args.base)['version'], 'recipe': recipe_digest(name, args.base)}
+        built = recipe(name, args.base)
+        recorded[name] = {'version': built['version'], 'recipe': recipe_digest(name, args.base)}
+        if args.files:
+            # The file, so an installer can check a package it downloads (apk's index has no SHA-256).
+            pattern = f'{name}-{built["version"]}.apk' if args.base == 'alpine' else f'{name}-{built["version"]}-*.pkg.tar.zst'
+            found = sorted(Path(args.files).glob(pattern))
+            if len(found) != 1:
+                fail(f'{name}: {len(found)} files match {pattern} in {args.files}')
+            data = found[0].read_bytes()
+            recorded[name].update(file=found[0].name, bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+            # A release's kernel package stays for good: `orchard install --orchard vX` installs it.
+            if args.kernels and 'orchard' in pin(name):
+                kernels = Path(args.kernels)
+                kept = json.loads(kernels.read_text()) if kernels.is_file() else {}
+                entry = {key: recorded[name][key] for key in ('file', 'bytes', 'sha256')}
+                kept.setdefault(name, {})[built['version']] = entry
+                kernels.write_text(json.dumps(kept, indent=2, sort_keys=True) + '\n')
     for name in set(recorded) - set(names(args.base)):
         del recorded[name]
     path.write_text(json.dumps(recorded, indent=2, sort_keys=True) + '\n')
@@ -436,6 +462,9 @@ def bump(args):
     kernels = [name for name in names() if 'orchard' in pin(name) and (not args.package or name == args.package)]
     if kernels and (not args.repository or args.repository.lower() == ORCHARD.lower()):
         moved += orchard_follow(kernels, args.tag)
+    dev = [name for name in names() if 'dev' in pin(name) and (not args.package or name == args.package)]
+    if dev and (not args.repository or args.repository.lower() == ORCHARD.lower()):
+        moved += orchard_dev_follow(dev, args.tag if args.tag and DEV_TAG.fullmatch(args.tag) else None)
     check()
     output = os.environ.get('GITHUB_OUTPUT')
     if output:
@@ -466,6 +495,9 @@ def prune(args):
     for path in args.index:
         if Path(path).is_file():
             keep |= {filename for _, filename in entries(Path(path).read_bytes(), args.base).values()}
+    # The releases' kernel packages (kernels.json) stay for good.
+    if args.kept and Path(args.kept).is_file():
+        keep |= {row['file'] for versions in json.loads(Path(args.kept).read_text()).values() for row in versions.values()}
     for asset in args.assets:
         package = '.pkg.tar.' in asset if args.base == 'arch' else asset.endswith('.apk')
         if package and asset.removesuffix('.sig') not in keep:
@@ -550,6 +582,85 @@ def orchard_move(version, kernels):
     return behind
 
 
+DEV_TAG = re.compile(r'dev-([0-9]{8}[.][0-9]{4})')
+
+
+def orchard_dev_follow(kernels, tag=None):
+    """Move the dev KERNELS to orchard's newest dev build (or TAG) where its layer changed: the moved names.
+
+    orchard's `nightly` release names the newest dev build (latest.json). Each package
+    repacks its platform's layer of that build unchanged; the sha256 comes from the
+    build's SHA256SUMS and is checked against the download, which gives apk's sha512.
+    A layer equal to the pinned one moves nothing, and never to an older build.
+    """
+    base_url = f'https://github.com/{ORCHARD}/releases/download'
+    if tag is None:
+        try:
+            tag = json.loads(fetch(f'{base_url}/nightly/latest.json', binary=False)).get('name', '')
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+            tag = ''
+    found = DEV_TAG.fullmatch(tag)
+    if not found:
+        print(f'dev kernel packages: orchard has no dev build yet (newest: {tag or "none"}); nothing to do')
+        return []
+    version = found.group(1)
+    behind = [name for name in kernels if vercmp(version, pin(name)['pkgver']) > 0]
+    if not behind:
+        print(f'dev kernel packages: {tag} is not newer than their pins; staying')
+        return []
+    try:
+        listing = fetch(f'{base_url}/{tag}/SHA256SUMS', binary=False)
+    except HTTPError as error:
+        if error.code != 404:
+            raise
+        print(f'dev kernel packages: {tag} has no SHA256SUMS (gone or still uploading); nothing to do')
+        return []
+    sums = {}
+    for line in listing.splitlines():
+        digest, _, filename = line.partition('  ')
+        sums[filename.removeprefix('./')] = digest
+    moved = []
+    for name in behind:
+        source = pin(name)
+        asset = source['asset']
+        if asset not in sums:
+            fail(f'{name}: {tag} has no {asset}')
+        if sums[asset] == source['sha256']:
+            print(f'{name}: {tag} has the same {asset}; staying at {source["dev"]}')
+            continue
+        data = fetch(f'{base_url}/{tag}/{asset}')
+        if hashlib.sha256(data).hexdigest() != sums[asset]:
+            fail(f'{name}: {asset} differs from {tag}\'s SHA256SUMS')
+        updated = dict(source, dev=tag, pkgver=version, sha256=sums[asset], sha512=hashlib.sha512(data).hexdigest())
+        for base in bases(name):
+            built = recipe(name, base)
+            text = built['text']
+            key = 'sha256' if base == 'arch' else 'sha512'
+            if text.count(source[key]) != 1:
+                fail(f'{name}: the {base} recipe does not name the old {key} once')
+            text = text.replace(source[key], updated[key])
+            for pattern, value in ((r'^_tag=.*$', '_tag=' + tag), (r'^pkgver=.*$', 'pkgver=' + version),
+                                   (r'^pkgrel=.*$', 'pkgrel=' + ('1' if base == 'arch' else '0'))):
+                text, count = re.subn(pattern, value, text, flags=re.M)
+                if count != 1:
+                    fail(f'{name}: the {base} recipe has no single line for {pattern}')
+            built['path'].write_text(text)
+        (PACKAGES / name / 'source.json').write_text(json.dumps(updated, indent=2) + '\n')
+        print(f'{name}: {source["dev"]} -> {tag}')
+        moved.append(name)
+    return moved
+
+
+def orchard_dev(args):
+    """The dev kernel packages to orchard's newest dev build, or TAG."""
+    if args.tag and not DEV_TAG.fullmatch(args.tag):
+        fail(f'not a dev build: {args.tag} (dev-YYYYMMDD.HHMM)')
+    orchard_dev_follow([name for name in names() if 'dev' in pin(name)], args.tag)
+    check()
+
+
 def orchard_release(args):
     """The kernel packages to orchard release VERSION (by hand; bump does it for the newest release)."""
     version = args.version.removeprefix('v')
@@ -572,6 +683,8 @@ def main():
     sub.set_defaults(run=local)
     sub = commands.add_parser('record')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
+    sub.add_argument('--files', help='the directory holding the built package files: record each one\'s file, size and SHA-256')
+    sub.add_argument('--kernels', help='kernels.json: every release kernel package ever published, kept for good')
     sub.add_argument('state')
     sub.add_argument('names', nargs='*')
     sub.set_defaults(run=record)
@@ -589,6 +702,7 @@ def main():
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
     sub.add_argument('--index', nargs='+', required=True)
     sub.add_argument('--assets', nargs='*', default=[])
+    sub.add_argument('--kept', help='kernels.json: package files that stay whatever the index says')
     sub.set_defaults(run=prune)
     sub = commands.add_parser('dropped')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
@@ -601,6 +715,9 @@ def main():
     sub = commands.add_parser('orchard-release')
     sub.add_argument('version')
     sub.set_defaults(run=orchard_release)
+    sub = commands.add_parser('orchard-dev')
+    sub.add_argument('tag', nargs='?')
+    sub.set_defaults(run=orchard_dev)
     args = parser.parse_args()
     args.run(args)
 

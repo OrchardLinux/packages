@@ -17,6 +17,21 @@ to `main` publishes every changed version at once, so when merging, rename
 - New on 64-bit tablets: the Vulkan WebGPU library that Omaweb's WebKit uses
   for WebGPU pages, with DMA-BUF presentation for its compositor.
 
+### libva-v4l2-request 1.2.r2.cac6ece-2
+
+- Videos decoded in hardware through VA-API keep their last frames. Those
+  frames came out black at the end of a video and just before a change of
+  resolution, as happens in adaptive streaming. FFmpeg no longer crashes or
+  stops with an input/output error at the end of a hardware decode.
+
+### linux-orchard-dev-apple-16k, -4k, -armv7 20261205.0407-1
+
+- A dev channel for orchard's kernel, on pacman and apk: these packages
+  carry the kernel of orchard's newest dev build, built from the mains of
+  orchard, linux and m1n1, and follow it whenever the kernel, initrd or
+  hardware defaults change. Installing one switches a tablet to dev kernels;
+  installing `linux-orchard-PLATFORM` again switches it back.
+
 ### omarchy-a 0.4.10-7
 
 - Omaweb, the very light browser, and Camera come with Omarchy A on every
