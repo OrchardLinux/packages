@@ -12,6 +12,11 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### wgpu-native 27.0.4.1-2
+
+- New on 64-bit tablets: the Vulkan WebGPU library that Omaweb's WebKit uses
+  for WebGPU pages, with DMA-BUF presentation for its compositor.
+
 ### libva-v4l2-request 1.2.r2.cac6ece-2
 
 - Videos decoded in hardware through VA-API keep their last frames. Those

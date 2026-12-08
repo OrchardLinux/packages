@@ -1,0 +1,51 @@
+--- a/vendor/wgpu-hal/src/vulkan/adapter.rs
++++ b/vendor/wgpu-hal/src/vulkan/adapter.rs
+@@ -1110,6 +1110,36 @@
+         // Optional `VK_EXT_external_memory_dma`
+         if self.supports_extension(ext::external_memory_dma_buf::NAME) {
+             extensions.push(ext::external_memory_dma_buf::NAME);
++        }
++
++        // Linux DMA-BUF images and sync_file markers. The A9 reports Vulkan 1.0.
++        #[cfg(target_os = "linux")]
++        {
++            if self.device_api_version < vk::API_VERSION_1_1 {
++                for extension in [
++                    khr::external_memory::NAME,
++                    khr::external_fence::NAME,
++                    khr::external_semaphore::NAME,
++                    khr::get_memory_requirements2::NAME,
++                    khr::dedicated_allocation::NAME,
++                    khr::bind_memory2::NAME,
++                    khr::sampler_ycbcr_conversion::NAME,
++                ] {
++                    if self.supports_extension(extension) && !extensions.contains(&extension) {
++                        extensions.push(extension);
++                    }
++                }
++            }
++            for extension in [
++                ext::image_drm_format_modifier::NAME,
++                ext::queue_family_foreign::NAME,
++                khr::external_fence_fd::NAME,
++                khr::external_semaphore_fd::NAME,
++            ] {
++                if self.supports_extension(extension) {
++                    extensions.push(extension);
++                }
++            }
+         }
+ 
+         // Optional `VK_EXT_memory_budget`
+--- a/vendor/wgpu-hal/src/vulkan/instance.rs
++++ b/vendor/wgpu-hal/src/vulkan/instance.rs
+@@ -315,6 +315,9 @@
+             //  VK_EXT_physical_device_drm -> VK_KHR_get_physical_device_properties2
+             extensions.push(ext::physical_device_drm::NAME);
+             extensions.push(khr::get_display_properties2::NAME);
++            extensions.push(khr::external_memory_capabilities::NAME);
++            extensions.push(khr::external_fence_capabilities::NAME);
++            extensions.push(khr::external_semaphore_capabilities::NAME);
+         }
+ 
+         if flags.contains(wgt::InstanceFlags::DEBUG) {

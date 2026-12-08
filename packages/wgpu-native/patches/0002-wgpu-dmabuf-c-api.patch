@@ -1,0 +1,941 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -993,8 +993,6 @@
+ [[package]]
+ name = "wgpu-core"
+ version = "27.0.3"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "27a75de515543b1897b26119f93731b385a19aea165a1ec5f0e3acecc229cae7"
+ dependencies = [
+  "arrayvec",
+  "bit-set",
+@@ -1052,8 +1050,6 @@
+ [[package]]
+ name = "wgpu-hal"
+ version = "27.0.4"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "5b21cb61c57ee198bc4aff71aeadff4cbb80b927beb912506af9c780d64313ce"
+ dependencies = [
+  "android_system_properties",
+  "arrayvec",
+@@ -1100,9 +1096,11 @@
+ name = "wgpu-native"
+ version = "0.0.0"
+ dependencies = [
++ "ash",
+  "bindgen",
+  "bitflags",
+  "foreign-types-shared",
++ "libc",
+  "log",
+  "naga",
+  "parking_lot",
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -39,7 +39,7 @@
+ version = "27.0.3"
+ 
+ [lib]
+-crate-type = ["cdylib", "staticlib"]
++crate-type = ["cdylib"]
+ 
+ [features]
+ default = ["wgsl", "spirv", "glsl", "dx12", "metal", "vulkan", "gles"]
+@@ -54,7 +54,7 @@
+ angle = ["wgc/gles"]
+ 
+ ## Enables the Vulkan backend on Windows, Linux, and Android.
+-vulkan = ["wgc/vulkan"]
++vulkan = ["wgc/vulkan", "dep:ash"]
+ ## Enables the OpenGL/GLES backend on Windows, Linux, Android.
+ gles = ["wgc/gles"]
+ 
+@@ -123,7 +123,13 @@
+ version = "1"
+ optional = true
+ 
++[patch.crates-io]
++wgpu-core = { path = "vendor/wgpu-core" }
++wgpu-hal = { path = "vendor/wgpu-hal" }
++
+ [dependencies]
++libc = "0.2"
++ash = { version = "0.38", default-features = false, optional = true }
+ raw-window-handle = "0.6.0"
+ paste = "1"
+ log = "0.4"
+--- a/build.rs
++++ b/build.rs
+@@ -47,6 +47,8 @@
+     ];
+     let mut builder = bindgen::Builder::default()
+         .header("ffi/wgpu.h")
++        .header("ffi/wgpu_dmabuf.h")
++        .allowlist_type("WgpuDmabuf.*")
+         .clang_arg("-Iffi/webgpu-headers")
+         .parse_callbacks(Box::new(bindgen::CargoCallbacks::new()))
+         .allowlist_item("WGPU.*")
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -33,6 +33,8 @@
+ use crate::conv::map_primitive_state;
+ 
+ pub mod conv;
++#[cfg(all(target_os = "linux", feature = "vulkan"))]
++mod dmabuf;
+ pub mod logging;
+ pub mod unimplemented;
+ pub mod utils;
+@@ -165,6 +167,8 @@
+ }
+ 
+ struct QueueId {
++    #[cfg(all(target_os = "linux", feature = "vulkan"))]
++    dmabuf_pending: Mutex<Vec<dmabuf::PendingSignal>>,
+     context: Arc<Context>,
+     id: id::QueueId,
+ }
+@@ -172,6 +176,8 @@
+     fn drop(&mut self) {
+         if !thread::panicking() {
+             let context = &self.context;
++            #[cfg(all(target_os = "linux", feature = "vulkan"))]
++            self.dmabuf_pending.get_mut().clear();
+             context.queue_drop(self.id);
+         }
+     }
+@@ -872,6 +878,8 @@
+                     context: context.clone(),
+                     id: device_id,
+                     queue: Arc::new(QueueId {
++                        #[cfg(all(target_os = "linux", feature = "vulkan"))]
++                        dmabuf_pending: Default::default(),
+                         context: context.clone(),
+                         id: queue_id,
+                     }),
+--- /dev/null
++++ b/ffi/wgpu_dmabuf.h
+@@ -0,0 +1,40 @@
++#ifndef WGPU_DMABUF_H
++#define WGPU_DMABUF_H
++
++#include "webgpu.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++typedef struct WgpuDmabufTextureDescriptor {
++    uint32_t width;
++    uint32_t height;
++    WGPUTextureFormat format;
++    WGPUTextureUsage usage;
++    WGPUBool opaque;
++} WgpuDmabufTextureDescriptor;
++
++typedef struct WgpuDmabufTextureInfo {
++    int dmabuf_fd;
++    uint32_t width;
++    uint32_t height;
++    uint32_t drm_fourcc;
++    uint32_t stride;
++    uint32_t offset;
++    uint64_t modifier;
++    WGPUBool needs_blit_on_present;
++} WgpuDmabufTextureInfo;
++
++WGPUBool wgpu_dmabuf_adapter_get_drm_render_node(WGPUAdapter adapter, uint32_t* major, uint32_t* minor);
++/* The caller owns the fd. If needs_blit_on_present is true, the returned
++ * texture is the COPY_DST for the caller's separate storage-capable texture. */
++WGPUTexture wgpu_dmabuf_device_create_texture(WGPUDevice device, const WgpuDmabufTextureDescriptor* desc, WgpuDmabufTextureInfo* out_info);
++/* On success the caller owns out_fd. -1 denotes implicit sync or a completed fence. */
++WGPUBool wgpu_dmabuf_queue_export_sync_fd(WGPUQueue queue, int* out_fd);
++WGPUBool wgpu_dmabuf_device_supports_linear_storage(WGPUDevice device, WGPUTextureFormat format);
++
++#ifdef __cplusplus
++}
++#endif
++#endif
+--- /dev/null
++++ b/src/dmabuf.rs
+@@ -0,0 +1,684 @@
++//! Single-plane, linear DMA-BUF canvas images and sync_file markers for WPE.
++use super::{native::*, TextureData, WGPUDeviceImpl, WGPUTextureImpl};
++use ash::{ext, khr, vk};
++use hal::{api::Vulkan, vulkan::Device};
++use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
++use std::{ptr, sync::Arc};
++
++const LINEAR: u64 = 0;
++const DMA_BUF: vk::ExternalMemoryHandleTypeFlags = vk::ExternalMemoryHandleTypeFlags::DMA_BUF_EXT;
++const BASE_USAGE: vk::ImageUsageFlags = vk::ImageUsageFlags::from_raw(
++    vk::ImageUsageFlags::COLOR_ATTACHMENT.as_raw()
++        | vk::ImageUsageFlags::SAMPLED.as_raw()
++        | vk::ImageUsageFlags::TRANSFER_SRC.as_raw()
++        | vk::ImageUsageFlags::TRANSFER_DST.as_raw(),
++);
++
++struct Format {
++    vulkan: vk::Format,
++    webgpu: wgt::TextureFormat,
++    fourcc: u32,
++}
++
++#[allow(non_upper_case_globals)] // C enumerator names from webgpu.h.
++fn format(value: WGPUTextureFormat, opaque: bool) -> Option<Format> {
++    let (vulkan, webgpu, fourcc) = match value {
++        WGPUTextureFormat_BGRA8Unorm => (
++            vk::Format::B8G8R8A8_UNORM,
++            wgt::TextureFormat::Bgra8Unorm,
++            if opaque { b"XR24" } else { b"AR24" },
++        ),
++        WGPUTextureFormat_RGBA8Unorm => (
++            vk::Format::R8G8B8A8_UNORM,
++            wgt::TextureFormat::Rgba8Unorm,
++            if opaque { b"XB24" } else { b"AB24" },
++        ),
++        WGPUTextureFormat_RGBA16Float => (
++            vk::Format::R16G16B16A16_SFLOAT,
++            wgt::TextureFormat::Rgba16Float,
++            b"AB4H",
++        ),
++        _ => return None,
++    };
++    Some(Format {
++        vulkan,
++        webgpu,
++        fourcc: u32::from_le_bytes(*fourcc),
++    })
++}
++
++fn properties(
++    instance: &hal::vulkan::InstanceShared,
++) -> Option<khr::get_physical_device_properties2::Instance> {
++    instance
++        .extensions()
++        .contains(&khr::get_physical_device_properties2::NAME)
++        .then(|| {
++            khr::get_physical_device_properties2::Instance::new(
++                instance.entry(),
++                instance.raw_instance(),
++            )
++        })
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpu_dmabuf_adapter_get_drm_render_node(
++    adapter: WGPUAdapter,
++    major: *mut u32,
++    minor: *mut u32,
++) -> WGPUBool {
++    if major.is_null() || minor.is_null() {
++        return 0;
++    }
++    let Some(adapter) = adapter.as_ref() else {
++        return 0;
++    };
++    let Some(adapter) = adapter.context.adapter_as_hal::<Vulkan>(adapter.id) else {
++        return 0;
++    };
++    if !adapter
++        .physical_device_capabilities()
++        .supports_extension(ext::physical_device_drm::NAME)
++    {
++        return 0;
++    }
++    let Some(props) = properties(adapter.shared_instance()) else {
++        return 0;
++    };
++    let mut drm = vk::PhysicalDeviceDrmPropertiesEXT::default();
++    props.get_physical_device_properties2(
++        adapter.raw_physical_device(),
++        &mut vk::PhysicalDeviceProperties2::default().push_next(&mut drm),
++    );
++    if drm.has_render == 0 {
++        return 0;
++    }
++    let (Ok(ma), Ok(mi)) = (
++        u32::try_from(drm.render_major),
++        u32::try_from(drm.render_minor),
++    ) else {
++        return 0;
++    };
++    major.write(ma);
++    minor.write(mi);
++    1
++}
++
++unsafe fn linear_image_limits(
++    device: &Device,
++    format: vk::Format,
++    storage: bool,
++) -> Option<vk::ImageFormatProperties> {
++    let extensions = device.enabled_device_extensions();
++    if ![
++        ext::image_drm_format_modifier::NAME,
++        ext::external_memory_dma_buf::NAME,
++        khr::external_memory_fd::NAME,
++    ]
++    .iter()
++    .all(|e| extensions.contains(e))
++    {
++        return None;
++    }
++    let props = properties(device.shared_instance())?;
++    let physical = device.raw_physical_device();
++    let mut list = vk::DrmFormatModifierPropertiesListEXT::default();
++    props.get_physical_device_format_properties2(
++        physical,
++        format,
++        &mut vk::FormatProperties2::default().push_next(&mut list),
++    );
++    let mut modifiers = vec![
++        vk::DrmFormatModifierPropertiesEXT::default();
++        list.drm_format_modifier_count as usize
++    ];
++    let mut list = vk::DrmFormatModifierPropertiesListEXT::default()
++        .drm_format_modifier_properties(&mut modifiers);
++    props.get_physical_device_format_properties2(
++        physical,
++        format,
++        &mut vk::FormatProperties2::default().push_next(&mut list),
++    );
++    let linear = modifiers
++        .iter()
++        .find(|m| m.drm_format_modifier == LINEAR && m.drm_format_modifier_plane_count == 1)?;
++    let mut required =
++        vk::FormatFeatureFlags::COLOR_ATTACHMENT | vk::FormatFeatureFlags::SAMPLED_IMAGE;
++    let mut usage = BASE_USAGE;
++    if storage {
++        required |= vk::FormatFeatureFlags::STORAGE_IMAGE;
++        usage |= vk::ImageUsageFlags::STORAGE;
++    }
++    if !linear
++        .drm_format_modifier_tiling_features
++        .contains(required)
++    {
++        return None;
++    }
++    let mut modifier = vk::PhysicalDeviceImageDrmFormatModifierInfoEXT::default()
++        .drm_format_modifier(LINEAR)
++        .sharing_mode(vk::SharingMode::EXCLUSIVE);
++    let mut external = vk::PhysicalDeviceExternalImageFormatInfo::default().handle_type(DMA_BUF);
++    let info = vk::PhysicalDeviceImageFormatInfo2::default()
++        .format(format)
++        .ty(vk::ImageType::TYPE_2D)
++        .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
++        .usage(usage)
++        .push_next(&mut modifier)
++        .push_next(&mut external);
++    let mut export = vk::ExternalImageFormatProperties::default();
++    let mut result = vk::ImageFormatProperties2::default().push_next(&mut export);
++    props
++        .get_physical_device_image_format_properties2(physical, &info, &mut result)
++        .ok()?;
++    let limits = result.image_format_properties;
++    export
++        .external_memory_properties
++        .external_memory_features
++        .contains(vk::ExternalMemoryFeatureFlags::EXPORTABLE)
++        .then_some(limits)
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpu_dmabuf_device_supports_linear_storage(
++    device: WGPUDevice,
++    value: WGPUTextureFormat,
++) -> WGPUBool {
++    let (Some(device), Some(fmt)) = (device.as_ref(), format(value, false)) else {
++        return 0;
++    };
++    let Some(device) = device.context.device_as_hal::<Vulkan>(device.id) else {
++        return 0;
++    };
++    linear_image_limits(&device, fmt.vulkan, true).is_some() as WGPUBool
++}
++
++// The same owner covers every partial allocation and wgpu's deferred texture destruction.
++struct Allocation {
++    device: ash::Device,
++    image: vk::Image,
++    memory: vk::DeviceMemory,
++}
++impl Drop for Allocation {
++    fn drop(&mut self) {
++        unsafe {
++            self.device.destroy_image(self.image, None);
++            self.device.free_memory(self.memory, None);
++        }
++    }
++}
++
++unsafe fn allocate(
++    device: &Device,
++    format: vk::Format,
++    size: wgt::Extent3d,
++    storage: bool,
++) -> Option<(Allocation, OwnedFd, u32, u32)> {
++    let instance = device.shared_instance().raw_instance();
++    let raw = device.raw_device();
++    let mut usage = BASE_USAGE;
++    if storage {
++        usage |= vk::ImageUsageFlags::STORAGE;
++    }
++    let mut modifier =
++        vk::ImageDrmFormatModifierListCreateInfoEXT::default().drm_format_modifiers(&[LINEAR]);
++    let mut external = vk::ExternalMemoryImageCreateInfo::default().handle_types(DMA_BUF);
++    let info = vk::ImageCreateInfo::default()
++        .image_type(vk::ImageType::TYPE_2D)
++        .format(format)
++        .extent(vk::Extent3D {
++            width: size.width,
++            height: size.height,
++            depth: 1,
++        })
++        .mip_levels(1)
++        .array_layers(1)
++        .samples(vk::SampleCountFlags::TYPE_1)
++        .sharing_mode(vk::SharingMode::EXCLUSIVE)
++        .tiling(vk::ImageTiling::DRM_FORMAT_MODIFIER_EXT)
++        .usage(usage)
++        .push_next(&mut modifier)
++        .push_next(&mut external);
++    let image = raw.create_image(&info, None).ok()?;
++    let mut allocation = Allocation {
++        device: raw.clone(),
++        image,
++        memory: vk::DeviceMemory::null(),
++    };
++    let req = raw.get_image_memory_requirements(image);
++    let props = instance.get_physical_device_memory_properties(device.raw_physical_device());
++    let index = (0..props.memory_type_count)
++        .filter(|&i| (req.memory_type_bits & (1 << i)) != 0)
++        .filter(|&i| {
++            !props.memory_types[i as usize].property_flags.intersects(
++                vk::MemoryPropertyFlags::PROTECTED | vk::MemoryPropertyFlags::LAZILY_ALLOCATED,
++            )
++        })
++        .max_by_key(|&i| {
++            props.memory_types[i as usize]
++                .property_flags
++                .contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
++        })?;
++    let mut dedicated = vk::MemoryDedicatedAllocateInfo::default().image(image);
++    let mut export = vk::ExportMemoryAllocateInfo::default().handle_types(DMA_BUF);
++    allocation.memory = raw
++        .allocate_memory(
++            &vk::MemoryAllocateInfo::default()
++                .allocation_size(req.size)
++                .memory_type_index(index)
++                .push_next(&mut dedicated)
++                .push_next(&mut export),
++            None,
++        )
++        .ok()?;
++    raw.bind_image_memory(image, allocation.memory, 0).ok()?;
++    let subresource =
++        vk::ImageSubresource::default().aspect_mask(vk::ImageAspectFlags::MEMORY_PLANE_0_EXT);
++    let layout = raw.get_image_subresource_layout(image, subresource);
++    let stride = layout.row_pitch.try_into().ok()?;
++    let offset = layout.offset.try_into().ok()?;
++    let fd = khr::external_memory_fd::Device::new(instance, raw)
++        .get_memory_fd(
++            &vk::MemoryGetFdInfoKHR::default()
++                .memory(allocation.memory)
++                .handle_type(DMA_BUF),
++        )
++        .ok()?;
++    Some((allocation, OwnedFd::from_raw_fd(fd), stride, offset))
++}
++
++unsafe fn create_texture(
++    device: &WGPUDeviceImpl,
++    desc: &WgpuDmabufTextureDescriptor,
++) -> Option<(WGPUTexture, WgpuDmabufTextureInfo)> {
++    let fmt = format(desc.format, desc.opaque != 0)?;
++    let limits = device.context.device_limits(device.id);
++    if desc.width == 0
++        || desc.height == 0
++        || desc.width.max(desc.height) > limits.max_texture_dimension_2d
++    {
++        return None;
++    }
++    let mut usage = super::from_u64_bits::<wgt::TextureUsages>(desc.usage)?;
++    if usage.is_empty()
++        || !(wgt::TextureUsages::COPY_SRC
++            | wgt::TextureUsages::COPY_DST
++            | wgt::TextureUsages::TEXTURE_BINDING
++            | wgt::TextureUsages::STORAGE_BINDING
++            | wgt::TextureUsages::RENDER_ATTACHMENT)
++            .contains(usage)
++    {
++        return None;
++    }
++    let hal = device.context.device_as_hal::<Vulkan>(device.id)?;
++    let wants_storage = usage.contains(wgt::TextureUsages::STORAGE_BINDING);
++    let storage_limits = wants_storage
++        .then(|| linear_image_limits(&hal, fmt.vulkan, true))
++        .flatten();
++    let storage = storage_limits.is_some();
++    let needs_blit = wants_storage && !storage;
++    let image_limits = storage_limits.or_else(|| linear_image_limits(&hal, fmt.vulkan, false))?;
++    if desc.width > image_limits.max_extent.width || desc.height > image_limits.max_extent.height {
++        return None;
++    }
++    if needs_blit {
++        usage.remove(wgt::TextureUsages::STORAGE_BINDING);
++    }
++    // COPY_DST is also used to initialize the export prior to first presentation.
++    usage |= wgt::TextureUsages::COPY_DST;
++    let size = wgt::Extent3d {
++        width: desc.width,
++        height: desc.height,
++        depth_or_array_layers: 1,
++    };
++    let (allocation, fd, stride, offset) = allocate(&hal, fmt.vulkan, size, storage)?;
++    let mut hal_usage = wgt::TextureUses::COPY_SRC
++        | wgt::TextureUses::COPY_DST
++        | wgt::TextureUses::RESOURCE
++        | wgt::TextureUses::COLOR_TARGET;
++    if storage {
++        hal_usage |= wgt::TextureUses::STORAGE_READ_WRITE;
++    }
++    let hal_desc = hal::TextureDescriptor {
++        label: None,
++        size,
++        mip_level_count: 1,
++        sample_count: 1,
++        dimension: wgt::TextureDimension::D2,
++        format: fmt.webgpu,
++        usage: hal_usage,
++        memory_flags: hal::MemoryFlags::empty(),
++        view_formats: vec![],
++    };
++    let raw = hal.texture_from_raw(
++        allocation.image,
++        &hal_desc,
++        Some(Box::new(move || drop(allocation))),
++    );
++    drop(hal);
++    let core_desc = wgt::TextureDescriptor {
++        label: None,
++        size,
++        mip_level_count: 1,
++        sample_count: 1,
++        dimension: wgt::TextureDimension::D2,
++        format: fmt.webgpu,
++        usage,
++        view_formats: vec![],
++    };
++    let context = &device.context;
++    let (id, err) =
++        context.create_uninitialized_texture_from_hal(Box::new(raw), device.id, &core_desc);
++    if err.is_some() {
++        context.texture_drop(id);
++        return None;
++    }
++    let texture = Arc::new(WGPUTextureImpl {
++        context: context.clone(),
++        id,
++        error_sink: device.error_sink.clone(),
++        surface_id: None,
++        has_surface_presented: Arc::default(),
++        data: TextureData {
++            usage: usage.bits().into(),
++            dimension: WGPUTextureDimension_2D,
++            size: WGPUExtent3D {
++                width: size.width,
++                height: size.height,
++                depthOrArrayLayers: 1,
++            },
++            format: desc.format,
++            mip_level_count: 1,
++            sample_count: 1,
++        },
++    });
++    // The exported handle can be presented before a WebGPU draw. A partial write
++    // triggers core's GPU clear of the entire uninitialized subresource. Export
++    // of the queue marker below also flushes this pending write.
++    let origin = wgt::TexelCopyTextureInfo {
++        texture: id,
++        mip_level: 0,
++        origin: wgt::Origin3d::ZERO,
++        aspect: wgt::TextureAspect::All,
++    };
++    context
++        .queue_write_texture(
++            device.queue.id,
++            &origin,
++            &[0; 8],
++            &Default::default(),
++            &wgt::Extent3d {
++                width: 1,
++                height: 1,
++                depth_or_array_layers: 1,
++            },
++        )
++        .ok()?;
++    Some((
++        Arc::into_raw(texture),
++        WgpuDmabufTextureInfo {
++            dmabuf_fd: fd.into_raw_fd(),
++            width: desc.width,
++            height: desc.height,
++            drm_fourcc: fmt.fourcc,
++            stride,
++            offset,
++            modifier: LINEAR,
++            needs_blit_on_present: needs_blit as WGPUBool,
++        },
++    ))
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpu_dmabuf_device_create_texture(
++    device: WGPUDevice,
++    desc: *const WgpuDmabufTextureDescriptor,
++    out_info: *mut WgpuDmabufTextureInfo,
++) -> WGPUTexture {
++    if out_info.is_null() {
++        return ptr::null();
++    }
++    out_info.write(WgpuDmabufTextureInfo {
++        dmabuf_fd: -1,
++        width: 0,
++        height: 0,
++        drm_fourcc: 0,
++        stride: 0,
++        offset: 0,
++        modifier: LINEAR,
++        needs_blit_on_present: 0,
++    });
++    let (Some(device), Some(desc)) = (device.as_ref(), desc.as_ref()) else {
++        return ptr::null();
++    };
++    match create_texture(device, desc) {
++        Some((texture, info)) => {
++            out_info.write(info);
++            texture
++        }
++        None => ptr::null(),
++    }
++}
++
++unsafe fn fence_supported(device: &Device) -> bool {
++    let instance = device.shared_instance();
++    if !device
++        .enabled_device_extensions()
++        .contains(&khr::external_fence_fd::NAME)
++        || !instance
++            .extensions()
++            .contains(&khr::external_fence_capabilities::NAME)
++    {
++        return false;
++    }
++    let functions =
++        khr::external_fence_capabilities::Instance::new(instance.entry(), instance.raw_instance());
++    let info = vk::PhysicalDeviceExternalFenceInfo::default()
++        .handle_type(vk::ExternalFenceHandleTypeFlags::SYNC_FD);
++    let mut props = vk::ExternalFenceProperties::default();
++    (functions
++        .fp()
++        .get_physical_device_external_fence_properties_khr)(
++        device.raw_physical_device(),
++        &info,
++        &mut props,
++    );
++    props
++        .external_fence_features
++        .contains(vk::ExternalFenceFeatureFlags::EXPORTABLE)
++}
++
++unsafe fn semaphore_supported(device: &Device) -> bool {
++    let instance = device.shared_instance();
++    if !device
++        .enabled_device_extensions()
++        .contains(&khr::external_semaphore_fd::NAME)
++        || !instance
++            .extensions()
++            .contains(&khr::external_semaphore_capabilities::NAME)
++    {
++        return false;
++    }
++    let functions = khr::external_semaphore_capabilities::Instance::new(
++        instance.entry(),
++        instance.raw_instance(),
++    );
++    let info = vk::PhysicalDeviceExternalSemaphoreInfo::default()
++        .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
++    let mut props = vk::ExternalSemaphoreProperties::default();
++    (functions
++        .fp()
++        .get_physical_device_external_semaphore_properties_khr)(
++        device.raw_physical_device(),
++        &info,
++        &mut props,
++    );
++    props
++        .external_semaphore_features
++        .contains(vk::ExternalSemaphoreFeatureFlags::EXPORTABLE)
++}
++
++enum Signal {
++    Fence(vk::Fence),
++    Semaphore(vk::Semaphore),
++}
++
++impl Signal {
++    unsafe fn submit(&self, device: &ash::Device, queue: vk::Queue) -> ash::prelude::VkResult<()> {
++        match *self {
++            Self::Fence(fence) => device.queue_submit(queue, &[], fence),
++            Self::Semaphore(semaphore) => {
++                let signals = [semaphore];
++                device.queue_submit(
++                    queue,
++                    &[vk::SubmitInfo::default().signal_semaphores(&signals)],
++                    vk::Fence::null(),
++                )
++            }
++        }
++    }
++
++    unsafe fn export(&self, device: &Device) -> ash::prelude::VkResult<i32> {
++        let instance = device.shared_instance().raw_instance();
++        let raw = device.raw_device();
++        match *self {
++            Self::Fence(fence) => khr::external_fence_fd::Device::new(instance, raw).get_fence_fd(
++                &vk::FenceGetFdInfoKHR::default()
++                    .fence(fence)
++                    .handle_type(vk::ExternalFenceHandleTypeFlags::SYNC_FD),
++            ),
++            Self::Semaphore(sem) => khr::external_semaphore_fd::Device::new(instance, raw)
++                .get_semaphore_fd(
++                    &vk::SemaphoreGetFdInfoKHR::default()
++                        .semaphore(sem)
++                        .handle_type(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD),
++                ),
++        }
++    }
++
++    unsafe fn destroy(&self, device: &ash::Device) {
++        match *self {
++            Self::Fence(fence) => device.destroy_fence(fence, None),
++            Self::Semaphore(sem) => device.destroy_semaphore(sem, None),
++        }
++    }
++}
++
++// SYNC_FD export transfers the payload. Keep the submitted Vulkan object
++// until its batch completes, even if the caller immediately closes its fd.
++pub(super) struct PendingSignal {
++    device: ash::Device,
++    signal: Signal,
++    completion: OwnedFd,
++    done: bool,
++}
++impl PendingSignal {
++    fn finished(&mut self, timeout: i32) -> bool {
++        let mut fd = libc::pollfd {
++            fd: self.completion.as_raw_fd(),
++            events: libc::POLLIN,
++            revents: 0,
++        };
++        // A sync_file also becomes ready when its job terminates in error.
++        self.done = unsafe { libc::poll(&mut fd, 1, timeout) } > 0;
++        self.done
++    }
++}
++impl Drop for PendingSignal {
++    fn drop(&mut self) {
++        // Only queue teardown waits. Retry an interrupted poll.
++        while !self.done {
++            self.finished(-1);
++        }
++        unsafe {
++            self.signal.destroy(&self.device);
++        }
++    }
++}
++
++unsafe fn export_marker(
++    device: &Device,
++    queue: vk::Queue,
++    pending: &mut Vec<PendingSignal>,
++) -> Option<i32> {
++    pending.retain_mut(|marker| !marker.finished(0));
++    let raw = device.raw_device();
++    let signal = if fence_supported(device) {
++        let mut export = vk::ExportFenceCreateInfo::default()
++            .handle_types(vk::ExternalFenceHandleTypeFlags::SYNC_FD);
++        Signal::Fence(
++            raw.create_fence(&vk::FenceCreateInfo::default().push_next(&mut export), None)
++                .ok()?,
++        )
++    } else if semaphore_supported(device) {
++        let mut export = vk::ExportSemaphoreCreateInfo::default()
++            .handle_types(vk::ExternalSemaphoreHandleTypeFlags::SYNC_FD);
++        Signal::Semaphore(
++            raw.create_semaphore(
++                &vk::SemaphoreCreateInfo::default().push_next(&mut export),
++                None,
++            )
++            .ok()?,
++        )
++    } else {
++        // G5P's implicit DMA-BUF reservation fences order the consumer.
++        return Some(-1);
++    };
++    if signal.submit(raw, queue).is_err() {
++        signal.destroy(raw);
++        return None;
++    }
++    match signal.export(device) {
++        Ok(-1) => {
++            signal.destroy(raw);
++            Some(-1)
++        }
++        Ok(fd) => {
++            let completion = OwnedFd::from_raw_fd(fd);
++            let caller_fd = completion.try_clone().ok();
++            pending.push(PendingSignal {
++                device: raw.clone(),
++                signal,
++                completion,
++                done: false,
++            });
++            caller_fd.map(IntoRawFd::into_raw_fd)
++        }
++        Err(_) => {
++            // No fd to track the pending signal. The queue is exclusively
++            // locked, so we can retire it synchronously on this error path.
++            let _ = raw.queue_wait_idle(queue);
++            signal.destroy(raw);
++            None
++        }
++    }
++}
++
++#[no_mangle]
++pub unsafe extern "C" fn wgpu_dmabuf_queue_export_sync_fd(
++    queue: WGPUQueue,
++    out_fd: *mut i32,
++) -> WGPUBool {
++    if out_fd.is_null() {
++        return 0;
++    }
++    out_fd.write(-1);
++    let Some(queue) = queue.as_ref() else {
++        return 0;
++    };
++    let queue = &queue.queue;
++    if queue.context.queue_submit(queue.id, &[]).is_err() {
++        return 0;
++    }
++    let fd = queue
++        .context
++        .with_hal_queue_locked::<Vulkan, _>(queue.id, |device, raw_queue| {
++            export_marker(device, raw_queue.as_raw(), &mut queue.dmabuf_pending.lock())
++        });
++    if let Some(Some(fd)) = fd {
++        out_fd.write(fd);
++        1
++    } else {
++        0
++    }
++}
+--- a/vendor/wgpu-core/src/as_hal.rs
++++ b/vendor/wgpu-core/src/as_hal.rs
+@@ -361,6 +361,24 @@
+ 
+     /// # Safety
+     ///
++    /// - The callback must not re-enter core or retain the handles.
++    pub unsafe fn with_hal_queue_locked<A: hal::Api, R>(
++        &self,
++        id: QueueId,
++        callback: impl FnOnce(&A::Device, &A::Queue) -> R,
++    ) -> Option<R> {
++        let queue = self.hub.queues.get(id);
++        // submit holds a read guard, present takes a write guard.
++        let _guard = queue.device.snatchable_lock.write();
++        queue.device.check_is_valid().ok()?;
++        Some(callback(
++            queue.device.raw().as_any().downcast_ref()?,
++            queue.raw().as_any().downcast_ref()?,
++        ))
++    }
++
++    /// # Safety
++    ///
+     /// - The raw queue handle must not be manually destroyed
+     pub unsafe fn queue_as_hal<A: hal::Api>(
+         &self,
+--- a/vendor/wgpu-core/src/device/global.rs
++++ b/vendor/wgpu-core/src/device/global.rs
+@@ -323,6 +323,31 @@
+         desc: &resource::TextureDescriptor,
+         id_in: Option<id::TextureId>,
+     ) -> (id::TextureId, Option<resource::CreateTextureError>) {
++        self.create_texture_with_raw(device_id, desc, id_in, None)
++    }
++
++    /// Register a fresh allocation with the same validation, first-use clears,
++    /// discard handling and texture tracker as a texture allocated by core.
++    ///
++    /// # Safety
++    /// The caller must own the HAL texture, created on this device for `desc`,
++    /// including the usages needed for implicit initialization.
++    pub unsafe fn create_uninitialized_texture_from_hal(
++        &self,
++        raw: Box<dyn hal::DynTexture>,
++        device_id: DeviceId,
++        desc: &resource::TextureDescriptor,
++    ) -> (id::TextureId, Option<resource::CreateTextureError>) {
++        self.create_texture_with_raw(device_id, desc, None, Some(raw))
++    }
++
++    fn create_texture_with_raw(
++        &self,
++        device_id: DeviceId,
++        desc: &resource::TextureDescriptor,
++        id_in: Option<id::TextureId>,
++        raw: Option<Box<dyn hal::DynTexture>>,
++    ) -> (id::TextureId, Option<resource::CreateTextureError>) {
+         profiling::scope!("Device::create_texture");
+ 
+         let hub = &self.hub;
+@@ -337,7 +362,7 @@
+                 trace.add(trace::Action::CreateTexture(fid.id(), desc.clone()));
+             }
+ 
+-            let texture = match device.create_texture(desc) {
++            let texture = match device.create_texture(desc, raw) {
+                 Ok(texture) => texture,
+                 Err(error) => break 'error error,
+             };
+--- a/vendor/wgpu-core/src/device/resource.rs
++++ b/vendor/wgpu-core/src/device/resource.rs
+@@ -1164,6 +1164,7 @@
+     pub(crate) fn create_texture(
+         self: &Arc<Self>,
+         desc: &resource::TextureDescriptor,
++        imported: Option<Box<dyn hal::DynTexture>>,
+     ) -> Result<Arc<Texture>, resource::CreateTextureError> {
+         use resource::{CreateTextureError, TextureDimensionError};
+ 
+@@ -1382,8 +1383,13 @@
+             view_formats: hal_view_formats,
+         };
+ 
+-        let raw_texture = unsafe { self.raw().create_texture(&hal_desc) }
+-            .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?;
++        let raw_texture = if let Some(raw) = imported {
++            unsafe { self.raw().add_raw_texture(&*raw) };
++            raw
++        } else {
++            unsafe { self.raw().create_texture(&hal_desc) }
++                .map_err(|e| self.handle_hal_error_with_nonfatal_oom(e))?
++        };
+ 
+         let clear_mode = if hal_usage
+             .intersects(wgt::TextureUses::DEPTH_STENCIL_WRITE | wgt::TextureUses::COLOR_TARGET)

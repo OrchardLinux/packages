@@ -1,0 +1,39 @@
+--- a/src/lib.rs
++++ b/src/lib.rs
+@@ -110,11 +110,10 @@
+ pub struct WGPUCommandBufferImpl {
+     context: Arc<Context>,
+     id: id::CommandBufferId,
+-    open: atomic::AtomicBool,
+ }
+ impl Drop for WGPUCommandBufferImpl {
+     fn drop(&mut self) {
+-        if self.open.load(atomic::Ordering::SeqCst) && !thread::panicking() {
++        if !thread::panicking() {
+             let context = &self.context;
+             context.command_buffer_drop(self.id);
+         }
+@@ -1475,7 +1474,6 @@
+     Arc::into_raw(Arc::new(WGPUCommandBufferImpl {
+         context: context.clone(),
+         id: command_buffer_id,
+-        open: atomic::AtomicBool::new(false),
+     }))
+ }
+ 
+@@ -3033,7 +3031,6 @@
+         .iter()
+         .map(|command_buffer| {
+             let command_buffer = command_buffer.as_ref().expect("invalid command buffer");
+-            command_buffer.open.store(true, atomic::Ordering::SeqCst);
+             command_buffer.id
+         })
+         .collect::<SmallVec<[_; 4]>>();
+@@ -4441,7 +4438,6 @@
+         .iter()
+         .map(|command_buffer| {
+             let command_buffer = command_buffer.as_ref().expect("invalid command buffer");
+-            command_buffer.open.store(true, atomic::Ordering::SeqCst);
+             command_buffer.id
+         })
+         .collect::<SmallVec<[_; 4]>>();
