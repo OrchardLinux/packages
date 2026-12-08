@@ -36,7 +36,7 @@ class Recipes(unittest.TestCase):
         pkgrepo.check()
 
     def test_versions_carry_the_epoch_of_the_arch_packages_they_replace(self):
-        for name in ('mesa', 'labwc', 'wlroots0.20', 'libqmi'):
+        for name in ('mesa', 'labwc', 'wlroots0.20', 'libqmi', 'quickshell'):
             self.assertTrue(pkgrepo.recipe(name)['version'].startswith('1:'), name)
 
     def test_architectures(self):

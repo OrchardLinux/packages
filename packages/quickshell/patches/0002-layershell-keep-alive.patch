@@ -1,3 +1,24 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 13:10:37 +0100
+Subject: [PATCH] wlr_layershell: opt-in keepAlive keeps the window across hides
+
+A layer-shell window is deleted whenever it is hidden (deleteOnInvisible()
+returns true), so every reopen builds a new QQuickWindow, scene graph, GL
+context and swapchain. On a tablet's fullscreen panels that costs tens of
+milliseconds per open.
+
+The new WlrLayershell.keepAlive (default false) keeps the QQuickWindow and
+its scene graph while hidden. Hiding still unmaps the Wayland surface (Qt's
+setVisible(false) destroys the wl_surface and its buffers); showing again
+creates a new layer surface, and prepareReuseWindow() hands it the current
+layer state (layer, anchors, margins, namespace, keyboard focus, size)
+before the first commit. While hidden, polish does not commit state to a
+surface that does not exist. QS_LAYERSHELL_KEEP_ALIVE=0 turns the property
+off process-wide. Without the property set nothing changes.
+
+Assisted-by: LLM
+---
 diff --git a/src/wayland/wlr_layershell/wlr_layershell.cpp b/src/wayland/wlr_layershell/wlr_layershell.cpp
 index d675925..089abac 100644
 --- a/src/wayland/wlr_layershell/wlr_layershell.cpp

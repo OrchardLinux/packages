@@ -1,9 +1,20 @@
-# Based on Omarchy's Quickshell recipe, pinned with its QtQuick workaround
-# and compatibility hook at omacom/omarchy-pkgs@2be7cd983944f50612338124ec6725da95dceb2e.
+# Orchard: Quickshell with WlrLayershell.keepAlive (../patches/0002), in the
+# place of the [omarchy] repository's Quickshell. A shell panel that sets it
+# keeps its window and scene while hidden, so a reopen draws at once instead of
+# building a new window, GL context and swapchain; panels that don't set it
+# behave as before. Omarchy A's control center and notification center opt in
+# (OverlayWindow.qml). [orchard] is listed before [omarchy], so pacman takes
+# this one; the epoch puts it above Omarchy's build of the same snapshot.
+#
+# Otherwise Omarchy's recipe at omacom/omarchy-pkgs@2be7cd983944f50612338124ec6725da95dceb2e:
+# the same pinned snapshot, its QtQuick 6.11 load workaround (../patches/0001),
+# its compatibility hook and dependencies, built against the Qt in Arch Linux ARM.
 pkgname=quickshell
+_commit=2b4501a282689792b62e94f3fb30d8f512324fe6
+epoch=1
 pkgver=0.3.2.r7.g2b4501a
-pkgrel=1.2
-pkgdesc='Flexible toolkit for making desktop shells with QtQuick'
+pkgrel=1
+pkgdesc='Flexible toolkit for making desktop shells with QtQuick, with OrchardLinux panel keep-alive'
 arch=('aarch64')
 url='https://github.com/quickshell-mirror/quickshell'
 license=('LGPL-3.0-only AND MIT')
@@ -37,22 +48,26 @@ makedepends=(
   wayland-protocols
 )
 conflicts=(quickshell-git)
-_commit=2b4501a282689792b62e94f3fb30d8f512324fe6
+_patches=(
+  0001-load-qtquick-611.patch
+  0002-layershell-keep-alive.patch
+)
 source=("quickshell-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz"
-        load_qtquick_611.patch
-        0002-layershell-keep-alive.patch
+        "${_patches[@]}"
         quickshell-check.hook
         LICENSE.omarchy)
 sha256sums=('e09495c73f8bfbb8637a28e6d73bf84063631b49bb3cb6d3c9702c80dfa78f31'
             '23b65d205d825f11a1cd8501acbc6e50250d09a6ce607e2ff8b3cf5d438bd0ce'
-            'd0fe345e64e9a4f8452b2ac172a4646ee0a33e3d289cec8b828e1e5440c6e0c4'
+            'fa682f54220110931f2faa2c8f301a3461176961cc28d77089d25d724d807b8f'
             '8543e21aeaaa5441b73a679160e7601a957f16c433e8d6bd9257e80bd0e94083'
             '717ba1949502290f8e47688ae2e323acd06c8ca47aec9f7596b15f678c1af4a2')
 
 prepare() {
   cd "${pkgname}-${_commit}"
-  patch -Np1 --fuzz=0 -i "${srcdir}/load_qtquick_611.patch"
-  patch -Np1 --fuzz=0 -i "${srcdir}/0002-layershell-keep-alive.patch"
+  local patch
+  for patch in "${_patches[@]}"; do
+    patch -Np1 --fuzz=0 -i "${srcdir}/${patch}"
+  done
 }
 
 build() {

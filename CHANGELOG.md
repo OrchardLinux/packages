@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### quickshell 1:0.3.2.r7.g2b4501a-1
+
+- New on 64-bit tablets, in place of Omarchy's build of the same Quickshell: the control center and
+  the notification center keep their windows while closed, so they open in about 30 ms on the
+  iPad 5 instead of 60–150 ms, with no slow frame. This costs about 44 MB of the shell's memory.
+  It needs Omarchy A with the matching shell change; until then nothing changes.
+
 ### wgpu-native 27.0.4.1-2
 
 - New on 64-bit tablets: the Vulkan WebGPU library that Omaweb's WebKit uses
