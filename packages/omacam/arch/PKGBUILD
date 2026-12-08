@@ -5,8 +5,8 @@
 # the archive's checksum when a new release moves it.
 
 pkgname=omacam
-_commit=35a221b8167e47d73a5ae53abc95a1b36e4821f6
-pkgver=0.1.1
+_commit=0d31e265214e8afb42f17dfae18a67456a8b2e17
+pkgver=0.1.2
 pkgrel=1
 pkgdesc="Camera for Omarchy A: the live picture of the device's cameras, and photos (Qt Quick, Qt Multimedia)"
 arch=('aarch64' 'armv7h')
@@ -17,7 +17,7 @@ depends=('qt6-base' 'qt6-declarative' 'qt6-multimedia' 'qt6-multimedia-ffmpeg' '
 makedepends=('cmake' 'ninja')
 optdepends=('xdg-utils: open photos in the image viewer')
 source=("camera-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('e21b96e9b0d190a10badefd63f67d43faf13b5c9313b4374c29055dfed26a49f')
+sha256sums=('5f2e6f760eb94ca22c11fc0ad1c6b357dc53ad969b7fab328cc89af2ff1a90e0')
 
 build() {
     cmake -S "camera-${_commit}" -B build -G Ninja \
