@@ -35,11 +35,11 @@
 # archive's checksum when OrchardLinux/mesa moves (see ../source.json).
 
 pkgname=mesa
-_commit=95c62b62963f1f6476d2e6e08a224a50acff0e9d
+_commit=4d5f2c4e99b20d1c94febb12f926fbeb13f079b5
 epoch=1
 # Mesa's version, the commit's number on the fork's main branch (so that a
 # newer commit is a newer package), and the commit.
-pkgver=27.0.0.9
+pkgver=27.0.0.10
 pkgrel=1
 pkgdesc="Mesa from the OrchardLinux fork: OpenGL through Zink or in software, the asahi drivers (OpenGL and Vulkan) for the Apple A12 GPU, the Vulkan driver for the Apple PowerVR GPUs, OpenGL ES on the SGX543 of the 32-bit boards, and the desktop's GPU probe"
 url="https://github.com/OrchardLinux/mesa"
@@ -62,7 +62,7 @@ conflicts_aarch64=('vulkan-powervr' 'vulkan-powervr-orchard')
 replaces=('mesa-orchard')
 replaces_aarch64=('vulkan-powervr-orchard')
 source=("mesa-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz" gpu-probe.c)
-sha256sums=('ed3933843f2db416b52d477f00c5656f30309ac80db899d8c29584657c6a880f'
+sha256sums=('24284b5c909f6fd6b60a53ba2daac16886c6561c1404686222fb47dd4dde0b50'
             '1b66ca2329b729632ed2670d86b9504d22a2839ebea5b7aef3bc829356191a51')
 
 build() {
