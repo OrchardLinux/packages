@@ -42,8 +42,14 @@ cp "$home"/.abuild/*.rsa.pub /etc/apk/keys/
 
 cd "$build"
 test "$(apk --print-arch)" = "$ORCHARD_ARCH"
-# -r: what the recipe needs comes from Alpine's signed repositories.
-su builder -c "REPODEST=/tmp/repo PACKAGER='OrchardLinux packages (CI)' abuild -r"
+# What the recipe needs to build comes from Alpine's signed repositories,
+# installed here as root: under qemu-arm (armv7 on an arm64 host) abuild's
+# setuid helper can't become root ("setuid(0) failed"), so abuild leaves
+# dependencies alone (-d). A conflict (!name) only matters on the device.
+deps=$(sh -c '. ./APKBUILD; echo $makedepends $depends $checkdepends' | tr ' ' '\n' | grep -v -e '^$' -e '^!' || true)
+# shellcheck disable=SC2086 # one word per package
+[ -z "$deps" ] || apk add --no-cache $deps
+su builder -c "REPODEST=/tmp/repo PACKAGER='OrchardLinux packages (CI)' abuild -d"
 
 # Exactly the planned package, for this architecture.
 file=$(find /tmp/repo -name "$package-$version.apk" -path "*/$ORCHARD_ARCH/*")
