@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Grier Johnson <grier@scooterfarm.com>
+Date: Mon, 7 Dec 2026 15:40:00 -0700
+Subject: [PATCH] output: Keep native 10-bit SDR format and read handover as ABGR8888
+
+When wlroots selects a native 10-bit primary plane format (such as
+XRGB2101010 on 10-bit simpledrm panels) and the user has not explicitly
+configured a target render depth, output_state_setup_hdr() saw
+!hdr_supported and downgraded the output back to 8-bit XRGB8888. Keep
+the native 10-bit SDR format with HDR disabled in that case.
+
+Also in handover_save(), when wlr_texture_preferred_read_format()
+returns a 10-bit DRM format rather than an 8-bit ARGB/ABGR format, fall
+back to reading pixels as DRM_FORMAT_ABGR8888 (which GLES2 glReadPixels
+converts from a 10-bit FBO) instead of skipping the handover snapshot.
+
+Assisted-by: LLM
+---
+ src/output.c | 17 +++++++++++++++--
+ 1 file changed, 15 insertions(+), 2 deletions(-)
+
+diff --git a/src/output.c b/src/output.c
+index 1111111..2222222 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -178,11 +178,23 @@ output_state_setup_hdr(struct output *output, bool silent)
+ 		&unsupported_reason);
+ 	bool hdr_succeeded = false;
+ 
+-	enum render_bit_depth render_bit_depth = get_config_render_bit_depth();
++	enum render_bit_depth config_bit_depth = get_config_render_bit_depth();
++	enum render_bit_depth render_bit_depth = config_bit_depth;
+ 	if (render_bit_depth == LAB_RENDER_BIT_DEPTH_DEFAULT) {
+ 		render_bit_depth = bit_depth_from_format(render_format);
+ 	}
+ 
++	/*
++	 * Keep a wlroots-selected native 10-bit SDR format (e.g. XRGB2101010
++	 * on 10-bit simpledrm panels) without enabling HDR when the user did
++	 * not explicitly request 10-bit HDR.
++	 */
++	if (config_bit_depth == LAB_RENDER_BIT_DEPTH_DEFAULT &&
++			render_bit_depth == LAB_RENDER_BIT_DEPTH_10) {
++		output_enable_hdr(output, &output->pending, false, silent);
++		return;
++	}
++
+ 	if (!hdr_supported && render_bit_depth == LAB_RENDER_BIT_DEPTH_10) {
+ 		if (!silent) {
+ 			wlr_log(WLR_INFO, "Cannot enable HDR on output %s: %s",
+@@ -630,7 +642,8 @@ handover_save(struct output *output)
+ 	uint32_t *pixels = NULL;
+ 	int fd = -1;
+ 	if (!swap_red_blue && format != DRM_FORMAT_ARGB8888 && format != DRM_FORMAT_XRGB8888) {
+-		goto out;
++		format = DRM_FORMAT_ABGR8888;
++		swap_red_blue = true;
+ 	}
+ 	pixels = malloc(count * 4);
+ 	if (!pixels || !wlr_texture_read_pixels(texture, &(struct wlr_texture_read_pixels_options){
+-- 
+2.56.0

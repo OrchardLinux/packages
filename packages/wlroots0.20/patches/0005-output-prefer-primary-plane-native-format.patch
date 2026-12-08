@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Grier Johnson <grier@scooterfarm.com>
+Date: Mon, 7 Dec 2026 11:15:00 -0700
+Subject: [PATCH] types/output: Prefer native 10-bit primary plane format on GPU renderers
+
+wlr_output_init() defaults output->render_format to DRM_FORMAT_XRGB8888.
+On displays whose primary plane native format is 10-bit XRGB2101010 or
+XBGR2101010 (such as simpledrm on 10-bit Apple panels), rendering XRGB8888
+forces the display driver to convert every frame from 8-bit to 10-bit on
+the CPU (~17-31 ms per frame on E-cores).
+
+When wlr_output_init_render() attaches a DMA-BUF-capable (GPU) renderer
+and the compositor has not changed output->render_format from the default
+XRGB8888, check whether the primary plane's first (native) format is
+XRGB2101010 or XBGR2101010 and intersects cleanly with the renderer's
+supported render formats. If so, select that native 10-bit format so
+scanout becomes a pure copy without CPU pixel conversion.
+
+Assisted-by: LLM
+---
+ types/output/render.c | 17 +++++++++++++++++
+ 1 file changed, 17 insertions(+)
+
+diff --git a/types/output/render.c b/types/output/render.c
+index 4499e33..a1b2c3d 100644
+--- a/types/output/render.c
++++ b/types/output/render.c
+@@ -35,6 +35,23 @@ bool wlr_output_init_render(struct wlr_output *output,
+ 	output->allocator = allocator;
+ 	output->renderer = renderer;
+ 
++	if (output->render_format == DRM_FORMAT_XRGB8888 &&
++			(renderer->render_buffer_caps & WLR_BUFFER_CAP_DMABUF)) {
++		const struct wlr_drm_format_set *display_formats =
++			wlr_output_get_primary_formats(output, allocator->buffer_caps);
++		if (display_formats != NULL && display_formats->len > 0) {
++			uint32_t native = display_formats->formats[0].format;
++			if (native == DRM_FORMAT_XRGB2101010 ||
++					native == DRM_FORMAT_XBGR2101010) {
++				struct wlr_drm_format fmt = {0};
++				if (output_pick_format(output, display_formats, &fmt, native)) {
++					output->render_format = native;
++					wlr_drm_format_finish(&fmt);
++				}
++			}
++		}
++	}
++
+ 	return true;
+ }
+ 
+-- 
+2.56.0
