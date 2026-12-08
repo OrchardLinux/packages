@@ -1,0 +1,32 @@
+# orchard's dev kernel for apple-4k: the platform layer of orchard's newest dev
+# build, unchanged, with the apk scripts and trigger that run boot-entries. It
+# replaces linux-orchard-apple-4k: the dev channel is this package.
+# `tools/pkgrepo bump` moves it to a new dev build when its layer changed.
+pkgname=linux-orchard-dev-apple-4k
+_tag=v0.3.24
+_platform=apple-4k
+pkgver=20261205.0407
+pkgrel=0
+pkgdesc="orchard's dev Linux kernel, modules, device trees and initrd for Apple A7, A8 and A8X"
+url="https://github.com/OrchardLinux/orchard"
+arch="aarch64"
+license="GPL-2.0-only AND ISC"
+# One kernel package per system: they share the kernel's and the hardware defaults' files.
+depends="!linux-orchard-apple-16k !linux-orchard-apple-4k !linux-orchard-dev-apple-16k"
+# It carries the regulatory database.
+replaces="wireless-regdb"
+options="!check !strip !tracedeps"
+install="$pkgname.pre-upgrade $pkgname.pre-deinstall"
+triggers="$pkgname.trigger=/usr/lib/modules/*:/usr/share/orchard:/usr/lib/orchard"
+source="platform-$_platform-$pkgver.tar.gz::$url/releases/download/$_tag/platform-$_platform.tar.gz"
+builddir="$srcdir"
+
+package() {
+	# abuild unpacked the layer into $srcdir: its usr/ is the package.
+	mkdir -p "$pkgdir"
+	cp -a "$srcdir"/usr "$pkgdir"/
+}
+
+sha512sums="
+00d25b14cbc5eb223d3777cd05cf8d159d554b4d78602c65ace0353ac95786f1caa0ae72b5dc8a7d005613441273243835bb29ccd3192edbe714093a61050f2a  platform-$_platform-$pkgver.tar.gz
+"

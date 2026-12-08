@@ -12,6 +12,14 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### linux-orchard-dev-apple-16k, -4k, -armv7 20261205.0407-1
+
+- A dev channel for orchard's kernel, on pacman and apk: these packages
+  carry the kernel of orchard's newest dev build, built from the mains of
+  orchard, linux and m1n1, and follow it whenever the kernel, initrd or
+  hardware defaults change. Installing one switches a tablet to dev kernels;
+  installing `linux-orchard-PLATFORM` again switches it back.
+
 ### omarchy-a 0.4.10-7
 
 - Omaweb, the very light browser, and Camera come with Omarchy A on every
