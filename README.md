@@ -35,6 +35,7 @@ built for both.
 | `omarchy-a` | yes | yes | Omarchy A's own files: the touch desktop, its configuration and system defaults, from [OrchardLinux/omarchy-a](https://github.com/OrchardLinux/omarchy-a), built with its Makefile. Follows its releases; nothing is built until its first release that builds this way. Conflicts with upstream Omarchy's `omarchy`. |
 | `linux-orchard-apple-16k`, `linux-orchard-apple-4k` | yes | - | orchard's kernel, modules, the boards' device trees, initrd and hardware defaults for A9 and later (16 KiB pages) or A7 to A8X: an orchard release's platform layer, installed unchanged by a plain PKGBUILD and APKBUILD; orchard's installer installs this package. Its pacman hooks (apk: scripts and trigger) run orchard's `boot-entries`, which keeps the system's boot entries current and the previous kernel as a fallback. The two conflict. |
 | `linux-orchard-apple-armv7` | - | yes | The same for the 32-bit boards (Alpine: `armv7`). |
+| `linux-orchard-dev-apple-16k`, `-4k`, `-armv7` | yes | yes | The dev channel of the same: the platform layer of orchard's newest dev build (every component built from the mains of orchard, linux and m1n1). Each conflicts with every kernel package of its platform, so a system has exactly one: installing it switches a tablet to dev kernels, installing `linux-orchard-PLATFORM` switches it back. |
 
 Packages that replace an Arch package keep Arch's name and carry epoch 1. pacman
 takes a package from the first repository that lists it, so with `[orchard]`
@@ -155,6 +156,16 @@ checksum in both recipes, which one command writes from the release's assets
 tools/pkgrepo orchard-release v0.4.0
 ```
 
+**orchard's dev kernels.** `linux-orchard-dev-PLATFORM` has the same recipes,
+fetching `platform-PLATFORM.tar.gz` of orchard's newest dev build (a
+pre-release `dev-YYYYMMDD.HHMM`; source.json `"dev"`), whose stamp is the
+version (`20261208.1432-1`, Alpine `20261208.1432-r0`). `tools/pkgrepo bump`
+(so *Follow sources*) moves them to the newest dev build only where its layer
+differs from the pinned one: a dev build that changed no kernel, initrd or
+hardware defaults builds nothing. By hand: `tools/pkgrepo orchard-dev
+[dev-YYYYMMDD.HHMM]`. They provide and conflict as the release packages do, so
+the channel of a tablet is which of the two it has installed.
+
 How the packages write boot entries is orchard's
 [boot contract](https://github.com/OrchardLinux/orchard/blob/main/docs/boot-contract.md#kernel-packages).
 
@@ -165,6 +176,8 @@ carries it moves on its own, and tablets get it with the next update:
 
 - an **orchard** release moves the kernel packages
   (`linux-orchard-apple-16k`, `-4k`, `-armv7`) to that release;
+- an **orchard dev build** with a changed platform layer moves the dev kernel
+  packages (`linux-orchard-dev-*`) to it;
 - an **Omarchy A** release moves the `omarchy-a` package to that release;
 - the other followed sources (omactivity, omacalc and the rest) move their
   package the same way when they tag a release.
