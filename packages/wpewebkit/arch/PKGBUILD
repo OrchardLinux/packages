@@ -9,7 +9,7 @@
 pkgname=wpewebkit
 epoch=1
 pkgver=2.54.4
-pkgrel=3
+pkgrel=4
 pkgdesc="Embeddable web content engine"
 url="https://wpewebkit.org"
 arch=('aarch64' 'armv7h')
@@ -118,10 +118,12 @@ source=(
   $url/releases/wpewebkit-$pkgver.tar.xz
   0001-bindings-Hasher.pm-32-bit-Perl.patch
   0001-skia-skip-filters-outside-damage.patch
+  0002-threaded-compositor-video-callbacks-and-async-purge.patch
 )
 sha256sums=('1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7'
             '2c97d776ca89c7e77daf9f72f51bfcaf5aceda9dbd3e8a56381ea9073cad5060'
-            '9ed629243243b08f34cc5672cc4e071292ce678ff0b6be5dfb5b8d31e7c0bc7e')
+            '9ed629243243b08f34cc5672cc4e071292ce678ff0b6be5dfb5b8d31e7c0bc7e'
+            'c6bcbb651b0b3f8c48cf621f6873d563574fe2691d8344cbb8aff93a54638181')
 
 prepare() {
   cd wpewebkit-$pkgver
