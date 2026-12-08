@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### libva-v4l2-request 1.2.r2.cac6ece-2
+
+- Videos decoded in hardware through VA-API keep their last frames. Those
+  frames came out black at the end of a video and just before a change of
+  resolution, as happens in adaptive streaming. FFmpeg no longer crashes or
+  stops with an input/output error at the end of a hardware decode.
+
 ### linux-orchard-dev-apple-16k, -4k, -armv7 20261205.0407-1
 
 - A dev channel for orchard's kernel, on pacman and apk: these packages

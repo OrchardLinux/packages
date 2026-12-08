@@ -1,0 +1,214 @@
+--- a/src/context.c
++++ b/src/context.c
+@@ -335,6 +335,53 @@ static void capture_buffer_cleanup(struct v4l2r_context *ctx,
+ 	}
+ }
+ 
++/*
++ * Hand a decoded picture over to its surface as standalone backing. The
++ * exported dma-bufs (and the mapping) keep the CAPTURE memory alive after
++ * the context closes its video fd, so the surface stays readable once the
++ * context is gone.
++ */
++static void capture_keep_picture(struct v4l2r_context *ctx, unsigned int index)
++{
++	struct v4l2r_capture_buffer *capture = &ctx->captures[index];
++	struct v4l2r_surface *surface = capture->surface;
++	const struct v4l2r_format_info *info;
++	struct v4l2r_surface_backing *backing;
++
++	/* With a converter the surface already reads from its own backing. */
++	if (!surface || ctx->conv)
++		return;
++
++	info = v4l2r_capture_format_info(ctx);
++	if (!info || v4l2r_export_capture_dmabufs(ctx, capture, index) < 0)
++		return;
++
++	backing = calloc(1, sizeof(*backing));
++	if (!backing)
++		return;
++
++	backing->pixelformat = info->pixelformat;
++	backing->width = v4l2r_format_width(&ctx->capture_format);
++	backing->height = v4l2r_format_height(&ctx->capture_format);
++	backing->pitch = v4l2r_format_bytesperline(&ctx->capture_format);
++	backing->nb_planes = capture->nb_planes;
++	for (unsigned int i = 0; i < VIDEO_MAX_PLANES; i++)
++		backing->dmabuf_fd[i] = -1;
++	for (unsigned int i = 0; i < capture->nb_planes; i++) {
++		backing->plane_size[i] = capture->plane_size[i];
++		backing->dmabuf_fd[i] = capture->dmabuf_fd[i];
++		backing->map[i] = capture->map[i];
++		capture->dmabuf_fd[i] = -1;
++		capture->map[i] = NULL;
++	}
++
++	/* Backing left over from probing before the surface was bound. */
++	v4l2r_surface_free_backing(surface);
++	surface->backing = backing;
++	v4l2r_trace("keep surface 0x%08x picture from CAPTURE buffer #%u\n",
++		    surface->id, index);
++}
++
+ static void free_list_push(struct v4l2r_context *ctx, int index)
+ {
+ 	unsigned int tail = (ctx->free_head + ctx->free_count) %
+@@ -883,12 +930,29 @@ VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
+ 	if (!ctx)
+ 		return VA_STATUS_ERROR_INVALID_CONTEXT;
+ 
++	/*
++	 * Clients may destroy the context while surfaces it decoded are still
++	 * queued for display or download, even from another thread (FFmpeg
++	 * does at the end of a stream, with the last pictures still in
++	 * flight). Let those decodes finish and give each surface its
++	 * picture before the queues go away.
++	 */
++	if (ctx->video_fd >= 0 && ctx->streaming)
++		v4l2r_wait_completed(ctx, ctx->submitted);
++
++	pthread_mutex_lock(&ctx->mutex);
++
+ 	if (ctx->video_fd >= 0 && ctx->streaming) {
++		for (unsigned int i = 0; i < ctx->nb_captures; i++)
++			capture_keep_picture(ctx, i);
++
+ 		type = ctx->output_format.type;
+ 		ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &type);
+ 		type = ctx->capture_format.type;
+ 		ioctl(ctx->video_fd, VIDIOC_STREAMOFF, &type);
+ 	}
++	ctx->streaming = false;
++	ctx->queued_capture = 0;
+ 
+ 	v4l2r_convert_destroy(ctx);
+ 	v4l2r_vpp_destroy(ctx);
+@@ -911,16 +975,24 @@ VAStatus v4l2r_DestroyContext(VADriverContextP va_ctx, VAContextID context_id)
+ 
+ 	if (ctx->video_fd >= 0)
+ 		close(ctx->video_fd);
++	ctx->video_fd = -1;
+ 	if (ctx->media_fd >= 0)
+ 		close(ctx->media_fd);
++	ctx->media_fd = -1;
+ 
+ 	if (ctx->codec && ctx->codec->uninit && ctx->codec_priv)
+ 		ctx->codec->uninit(ctx);
+ 	free(ctx->codec_priv);
+-	pthread_mutex_destroy(&ctx->mutex);
++	ctx->codec_priv = NULL;
++	ctx->codec = NULL;
++
++	pthread_mutex_unlock(&ctx->mutex);
+ 
++	/* Keep the memory (and mutex) for late lockers until vaTerminate(). */
+ 	pthread_mutex_lock(&drv->mutex);
+-	v4l2r_handles_free(&drv->contexts, context_id);
++	v4l2r_handles_take(&drv->contexts, context_id);
++	ctx->next_destroyed = drv->destroyed_contexts;
++	drv->destroyed_contexts = ctx;
+ 	pthread_mutex_unlock(&drv->mutex);
+ 
+ 	return VA_STATUS_SUCCESS;
+--- a/src/driver.c
++++ b/src/driver.c
+@@ -868,6 +868,14 @@ VAStatus v4l2r_Terminate(VADriverContextP va_ctx)
+ 	while (v4l2r_handles_next(&drv->surfaces, &iter, &id))
+ 		v4l2r_DestroySurfaces(va_ctx, &id, 1);
+ 
++	while (drv->destroyed_contexts) {
++		struct v4l2r_context *ctx = drv->destroyed_contexts;
++
++		drv->destroyed_contexts = ctx->next_destroyed;
++		pthread_mutex_destroy(&ctx->mutex);
++		free(ctx);
++	}
++
+ 	v4l2r_handles_destroy(&drv->configs);
+ 	v4l2r_handles_destroy(&drv->contexts);
+ 	v4l2r_handles_destroy(&drv->surfaces);
+--- a/src/handles.c
++++ b/src/handles.c
+@@ -82,6 +82,19 @@ void v4l2r_handles_free(struct v4l2r_handles *h, uint32_t id)
+ 	h->slots[index] = NULL;
+ }
+ 
++void *v4l2r_handles_take(struct v4l2r_handles *h, uint32_t id)
++{
++	uint32_t index = id - h->id_offset;
++	void *object;
++
++	if (id < h->id_offset || index >= h->size)
++		return NULL;
++
++	object = h->slots[index];
++	h->slots[index] = NULL;
++	return object;
++}
++
+ int v4l2r_array_reserve(void **array, unsigned int *alloc_elements,
+ 			unsigned int needed, size_t element_size)
+ {
+--- a/src/surface.c
++++ b/src/surface.c
+@@ -240,18 +240,22 @@ VAStatus v4l2r_QuerySurfaceAttributes(VADriverContextP va_ctx, VAConfigID config
+  */
+ VAStatus v4l2r_surface_ready(struct v4l2r_surface *surface)
+ {
++	struct v4l2r_context *ctx;
+ 	VAStatus status;
++	int index;
+ 
+ 	v4l2r_flush_surface(surface);
+ 
+-	if (!surface->ctx || surface->capture_index < 0)
++	/* Read once: vaDestroyContext() on another thread detaches it. */
++	ctx = surface->ctx;
++	index = surface->capture_index;
++	if (!ctx || index < 0)
+ 		return VA_STATUS_SUCCESS;
+ 
+ 	uint64_t t0 = v4l2r_now_ns();
+-	status = v4l2r_sync_capture(surface->ctx, surface->capture_index);
++	status = v4l2r_sync_capture(ctx, index);
+ 	v4l2r_trace("export sync (surface 0x%08x buf #%d): %.2f ms\n",
+-		    surface->id, surface->capture_index,
+-		    (v4l2r_now_ns() - t0) / 1e6);
++		    surface->id, index, (v4l2r_now_ns() - t0) / 1e6);
+ 	if (status != VA_STATUS_SUCCESS)
+ 		return status;
+ 
+--- a/src/v4l2_request.h
++++ b/src/v4l2_request.h
+@@ -129,6 +129,8 @@ void v4l2r_handles_destroy(struct v4l2r_handles *h);
+ uint32_t v4l2r_handles_alloc(struct v4l2r_handles *h, size_t object_size);
+ void *v4l2r_handles_lookup(struct v4l2r_handles *h, uint32_t id);
+ void v4l2r_handles_free(struct v4l2r_handles *h, uint32_t id);
++/* Removes an object from the table without freeing it and returns it. */
++void *v4l2r_handles_take(struct v4l2r_handles *h, uint32_t id);
+ /* Iterate live objects; *iter starts at 0. Returns NULL at the end. */
+ void *v4l2r_handles_next(struct v4l2r_handles *h, unsigned int *iter,
+ 			 uint32_t *id);
+@@ -316,6 +318,11 @@ struct v4l2r_context {
+ 	/* Video processing state for VAEntrypointVideoProc contexts; such
+ 	 * contexts have no codec, decoder device or queues. See convert.c. */
+ 	struct v4l2r_vpp *vpp;
++
++	/* Destroyed contexts stay allocated until vaTerminate(): a thread
++	 * that read surface->ctx just before vaDestroyContext() may still
++	 * lock ctx->mutex. Linked through here, see v4l2r_DestroyContext(). */
++	struct v4l2r_context *next_destroyed;
+ };
+ 
+ /*
+@@ -378,6 +385,9 @@ struct v4l2r_driver {
+ 	struct v4l2r_handles images;
+ 	pthread_mutex_t mutex;
+ 
++	/* Destroyed contexts, freed in vaTerminate(); protected by mutex. */
++	struct v4l2r_context *destroyed_contexts;
++
+ 	struct v4l2r_decoder decoders[V4L2R_MAX_DECODERS];
+ 	unsigned int nb_decoders;
+ 
