@@ -13,20 +13,32 @@
 pkgname=omaweb-dev
 _commit=89c17f92a58c4f207b51cc997bb56f71fc1d04bc
 pkgver=0.1.1.96.g89c17f92a58
-pkgrel=2
+pkgrel=3
 pkgdesc="Very light touch browser for Omarchy A's low-spec devices (Qt Quick, WPE WebKit)"
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omaweb'
 license=('MIT' 'CC-BY-3.0')
 # wpewebkit brings wpe-platform-2.0, EGL (mesa/libglvnd) and GLib.
+# wayland and libdrm only for -DOMAWEB_WAYLAND_SUBSURFACE=ON, which this
+# recipe leaves off.
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'wpewebkit' 'hicolor-icon-theme')
+# Video is optional: the plugins and ffmpeg weigh tens of MB. A page whose
+# media needs them says which to install.
+optdepends=(
+    'gst-plugins-base: audio and video playback'
+    'gst-plugins-good: MP4 and WebM playback, VP8 and VP9'
+    'gst-plugins-bad: H.264 parsing and hardware (V4L2) decoders'
+    'gst-libav: software decoders (H.264, AAC and others)'
+    'gst-plugin-pipewire: native PipeWire audio output'
+)
 makedepends=('cmake' 'ninja' 'pkgconf')
 source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
 sha256sums=('1bde9ba5023f1636f1fa3d88547655d9b73b62f52d83217cf0b0beb524e2057e')
 
 build() {
     cmake -S "omaweb-${_commit}" -B build -G Ninja \
-        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+        -DOMAWEB_DEVELOPER_BUILD=OFF -DOMAWEB_WAYLAND_SUBSURFACE=OFF
     cmake --build build
 }
 
