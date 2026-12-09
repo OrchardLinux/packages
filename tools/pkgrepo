@@ -333,7 +333,9 @@ def record(args):
         recorded[name] = {'version': built['version'], 'recipe': recipe_digest(name, args.base)}
         if args.files:
             # The file, so an installer can check a package it downloads (apk's index has no SHA-256).
-            pattern = f'{name}-{built["version"]}.apk' if args.base == 'alpine' else f'{name}-{built["version"]}-*.pkg.tar.zst'
+            # An epoch's ':' is '.' in the file's name (ci/container-build), as the index names it.
+            filed = built['version'].replace(':', '.')
+            pattern = f'{name}-{filed}.apk' if args.base == 'alpine' else f'{name}-{filed}-*.pkg.tar.zst'
             found = sorted(Path(args.files).glob(pattern))
             if len(found) != 1:
                 fail(f'{name}: {len(found)} files match {pattern} in {args.files}')
