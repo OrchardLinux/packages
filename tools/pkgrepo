@@ -10,7 +10,8 @@
                                       (with DIR: also each package file's name, size and SHA-256)
   pkgrepo bump [--repository R] [--package NAME] [--tag TAG]
                                       move pins to their source's newest release (orchard's
-                                      kernel packages included)
+                                      kernel packages included; WebKit to its newest stable
+                                      release, TAG then being a version such as 2.54.5)
   pkgrepo rebuild [--published-only] NAME...
                                       raise pkgrel: same source, built again
   pkgrepo prune [--base B] --index DB... --assets FILE...
@@ -32,7 +33,12 @@ state pkgname, pkgver, pkgrel (and epoch) and arch as plain assignments; they
 are read here without a shell.
 
 Packages publish for releases of their sources only: `bump` follows release
-tags. orchard's kernel packages (linux-orchard-PLATFORM) repack an orchard
+tags. A package whose source.json names a release directory ("index",
+wpewebkit's https://wpewebkit.org/releases/) follows the newest stable release
+listed there instead: its archive must match the published checksum and carry
+a good signature by a key of source.json "signers" (kept in packages/NAME/keys/),
+and the recipe's patches must apply; otherwise `bump` reports it as failed and
+moves nothing. orchard's kernel packages (linux-orchard-PLATFORM) repack an orchard
 release's platform layer; `orchard-release` is their bump, and `bump` runs it
 for orchard's newest release. The dev kernel packages (linux-orchard-dev-PLATFORM,
 source.json "dev") repack the layer of orchard's newest dev build, a pre-release
@@ -62,9 +68,11 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 import tarfile
-from urllib.error import HTTPError
+import tempfile
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -190,6 +198,8 @@ def check(_args=None):
                 fail(f'{name}: pkgver {built["pkgver"]} is not the pinned release\'s {release_pkgver(source["tag"])}')
             elif 'tag' not in source and 'revision' in source and built['pkgver'] != tracked_pkgver(source):
                 fail(f'{name}: pkgver {built["pkgver"]} is not the pinned commit\'s {tracked_pkgver(source)}')
+            if 'index' in source and built['pkgver'] != source['version']:
+                fail(f'{name}: pkgver {built["pkgver"]} is not the pinned release\'s {source["version"]}')
             if 'orchard' in source and built['pkgver'] != source['orchard']:
                 fail(f'{name}: the {base} recipe is not orchard {source["orchard"]}')
             if 'dev' in source and (built['pkgver'] != source['pkgver'] or
@@ -294,8 +304,10 @@ def plan(args):
     if changed:
         fail('recipe, patches or pin changed but the version is already published: ' + ', '.join(changed) +
              '. Raise pkgrel (tools/pkgrepo rebuild NAME).')
+    first, then = stages(builds)
     targets = sorted({(b['base'], b['arch']) for b in builds + drops})
-    result = {'matrix': json.dumps({'include': builds}), 'any': 'true' if builds else 'false',
+    result = {'matrix': json.dumps({'include': first}), 'any': 'true' if first else 'false',
+              'matrix2': json.dumps({'include': then}), 'any2': 'true' if then else 'false',
               'publish': 'true' if builds or drops else 'false',
               'targets': json.dumps([{'base': base, 'arch': arch} for base, arch in targets])}
     lines = ''.join(f'{key}={value}\n' for key, value in result.items())
@@ -305,6 +317,51 @@ def plan(args):
             stream.write(lines)
     else:
         sys.stdout.write(lines)
+
+
+def stages(builds):
+    """The planned builds in two rounds: (first, then).
+
+    A package that needs another package of the same plan (wpewebkit on aarch64
+    needs wgpu-native) is built in the second round, against the first round's
+    package of the same architecture (ci/build-package LOCAL_REPO), not
+    against the published repository, which does not have that version yet.
+    Its entry names those packages (needs) and the artifact pattern that
+    brings them (artifacts). Only Arch builds of [orchard] provide: the build
+    container lists [orchard] alone. There are two rounds: what needs a
+    second-round package (a chain of three, as on an empty repository) is
+    built in the second round too, against the published version of that
+    package, as every build was before there were rounds.
+    """
+    for build in builds:
+        build['needs'] = ''
+    provider = {}
+    for build in builds:
+        if build['base'] == 'arch' and repository_of(build['package']) == 'orchard':
+            for provided in relations(build['package'], build['arch'])[1]:
+                provider[build['arch'], provided] = build['package']
+    needs = {}
+    for build in builds:
+        if build['base'] == 'arch':
+            needs[id(build)] = sorted({provider[build['arch'], word]
+                                       for word in relations(build['package'], build['arch'])[0]
+                                       if (build['arch'], word) in provider} - {build['package']})
+    later = {(build['arch'], build['package']) for build in builds if needs.get(id(build))}
+    for build in builds:
+        wanted = needs.get(id(build))
+        if not wanted:
+            continue
+        first = [name for name in wanted if (build['arch'], name) not in later]
+        rest = [name for name in wanted if (build['arch'], name) in later]
+        build['needs'] = ' '.join(first)
+        if first:
+            names_ = first[0] if len(first) == 1 else '{' + ','.join(first) + '}'
+            build['artifacts'] = f'package-arch-{build["arch"]}-{names_}'
+        print(f'then    arch/{build["arch"]:11} {build["package"]} after {", ".join(first) or "the first round"}' +
+              (f' (published {", ".join(rest)}: built in the same round)' if rest else ''), file=sys.stderr)
+    second = [(build['arch'], build['package']) in later for build in builds]
+    return ([build for build, late in zip(builds, second) if not late],
+            [build for build, late in zip(builds, second) if late])
 
 
 def relations(name, arch, base='arch'):
@@ -492,10 +549,135 @@ def bump_one(name, tag=None):
     return True
 
 
+class FollowError(Exception):
+    """A new upstream release that the recipe cannot take as it stands: our work."""
+
+
+def stable_release(version):
+    """WebKitGTK and WPE WebKit: an even minor version is a stable series (2.54.x), an odd one a development one."""
+    return re.fullmatch(r'[0-9]+\.[0-9]*[02468]\.[0-9]+', version) is not None
+
+
+def recipe_patches(name):
+    """The patches the recipe applies, in its source=() order."""
+    block = re.search(r'^source=\((.*?)^\)', recipe(name)['text'], re.M | re.S)
+    return [word for word in re.findall(r'^\s*(\S+\.patch)\s*$', block.group(1) if block else '', re.M)]
+
+
+def patches_apply(name, archive, top):
+    """Apply the recipe's patches as prepare() does (patch --fuzz=0) to the files they touch in ARCHIVE
+    (a .tar.xz whose top directory is TOP); raise FollowError with patch's words when one does not."""
+    patches = [PACKAGES / name / 'patches' / file for file in recipe_patches(name)]
+    touched = set()
+    for path in patches:
+        for line in path.read_text(errors='replace').splitlines():
+            if line.startswith('--- a/'):
+                touched.add(top + '/' + line[len('--- a/'):].split('\t')[0])
+    with tempfile.TemporaryDirectory() as directory:
+        tarball = Path(directory) / 'source.tar.xz'
+        tarball.write_bytes(archive)
+        if touched:
+            done = subprocess.run(['tar', '-xJf', tarball, '-C', directory, *sorted(touched)],
+                                  capture_output=True, text=True)
+            if done.returncode:
+                raise FollowError('files the patches change are not in the release: ' + done.stderr.strip())
+        else:
+            (Path(directory) / top).mkdir()
+        for path in patches:
+            done = subprocess.run(['patch', '--batch', '--fuzz=0', '-p1', '-i', str(path)],
+                                  cwd=Path(directory) / top, capture_output=True, text=True)
+            if done.returncode:
+                raise FollowError(f'{path.name} does not apply:\n{done.stdout}{done.stderr}'.rstrip())
+
+
+def signature_valid(name, archive, signature, signers):
+    """The fingerprint that made SIGNATURE over ARCHIVE, checked with the keys kept in packages/NAME/keys/,
+    if it is one of SIGNERS; else raise FollowError."""
+    keys = sorted((PACKAGES / name / 'keys').glob('*.asc'))
+    if not keys:
+        fail(f'{name}: no signing keys in packages/{name}/keys/')
+    with tempfile.TemporaryDirectory() as home:
+        Path(home, 'archive').write_bytes(archive)
+        Path(home, 'archive.asc').write_bytes(signature)
+        gpg = ['gpg', '--batch', '--no-autostart', '--homedir', home]
+        subprocess.run([*gpg, '--quiet', '--import', *map(str, keys)], check=True, capture_output=True)
+        done = subprocess.run([*gpg, '--status-fd', '1', '--verify', f'{home}/archive.asc', f'{home}/archive'],
+                              capture_output=True, text=True)
+    found = re.findall(r'^\[GNUPG:\] VALIDSIG ([0-9A-F]{40}) ', done.stdout, re.M)
+    if done.returncode or not found or found[0] not in signers:
+        raise FollowError('the release\'s signature is not good, or not made by a known release key: ' +
+                          (done.stderr.strip() or done.stdout.strip()))
+    return found[0]
+
+
+def release_index_follow(name, version=None):
+    """Move a package that follows a release directory (WebKit's: source.json "index") to its newest
+    stable release, or VERSION. The archive must match the checksum the directory publishes
+    (NAME-X.Y.Z.tar.xz.sums) and carry a good signature by one of source.json "signers"; the
+    recipe's patches must apply. A release that fails any of these raises FollowError and moves
+    nothing."""
+    source = pin(name)
+    prefix = source['prefix']
+    listing = fetch(source['index'], binary=False)
+    found = sorted(set(re.findall(rf'"{re.escape(prefix)}([0-9]+\.[0-9]+\.[0-9]+)\.tar\.xz"', listing)),
+                   key=lambda v: tuple(map(int, v.split('.'))))
+    stable = [v for v in found if stable_release(v)]
+    if version and version not in found:
+        fail(f'{name}: {source["index"]} has no {prefix}{version}.tar.xz')
+    new = version or (stable[-1] if stable else None)
+    if not new:
+        print(f'{name}: {source["index"]} lists no stable release; nothing to do')
+        return False
+    current = recipe(name)['pkgver']
+    if vercmp(new, current) <= 0:
+        print(f'{name}: {prefix}{new} is not newer than the pinned {current}; staying')
+        return False
+    url = f'{source["index"]}{prefix}{new}.tar.xz'
+    sums = fetch(url + '.sums', binary=False)
+    published = re.search(r'sha256sum:\s*([0-9a-f]{64})', sums)
+    if not published:
+        raise FollowError(f'{url}.sums names no sha256sum')
+    archive = fetch(url)
+    digest = hashlib.sha256(archive).hexdigest()
+    if digest != published.group(1):
+        raise FollowError(f'{url} has SHA-256 {digest}; its .sums says {published.group(1)}')
+    signer = signature_valid(name, archive, fetch(url + '.asc'), source['signers'])
+    patches_apply(name, archive, f'{prefix}{new}')
+    path = PACKAGES / name / BASES['arch']['recipe']
+    text = path.read_text()
+    if text.count(source['sha256']) != 1:
+        fail(f'{name}: the recipe does not name the old archive checksum once')
+    text = text.replace(source['sha256'], digest)
+    for pattern, value in ((r'^pkgver=.*$', 'pkgver=' + new), (r'^pkgrel=.*$', 'pkgrel=1')):
+        text, count = re.subn(pattern, value, text, flags=re.M)
+        if count != 1:
+            fail(f'{name}: the recipe has no single line for {pattern}')
+    path.write_text(text)
+    updated = dict(source, version=new, url=url, sha256=digest)
+    (PACKAGES / name / 'source.json').write_text(json.dumps(updated, indent=2) + '\n')
+    print(f'{name}: {prefix}{current} -> {new} (SHA-256 as published, signed by {signer}, patches apply)')
+    return True
+
+
 def bump(args):
     if args.tag and not args.repository and not args.package:
         fail('--tag needs --repository or --package')
-    moved = []
+    moved, failed = [], []
+    # Packages that follow a release directory (WebKit's), not a GitHub repository.
+    for name in names():
+        source = pin(name)
+        if 'index' not in source or (args.package and name != args.package) or args.repository:
+            continue
+        try:
+            if release_index_follow(name, args.tag):
+                moved.append(name)
+        except FollowError as error:
+            # Loud, and nothing moves: the build would fail the same way.
+            print(f'::error title={name} cannot follow its new release::{name}: {error}'.replace('\n', '%0A'))
+            failed.append(name)
+        except (URLError, TimeoutError) as error:
+            # The release directory did not answer: not ours to fix; the next run asks again.
+            print(f'::warning::{name}: {source["index"]} did not answer ({error}); the next run asks again')
     for name in names():
         source = pin(name)
         # "track" names the branch a pin was first taken from; pins move to releases only.
@@ -518,7 +700,8 @@ def bump(args):
     output = os.environ.get('GITHUB_OUTPUT')
     if output:
         with open(output, 'a') as stream:
-            stream.write('moved=' + ' '.join(moved) + '\n' + 'edge=' + ' '.join(edged) + '\n')
+            stream.write('moved=' + ' '.join(moved) + '\n' + 'edge=' + ' '.join(edged) + '\n' +
+                         (f'failed={" ".join(failed)}\n' if failed else ''))
 
 
 def rebuild(args):

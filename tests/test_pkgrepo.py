@@ -151,7 +151,11 @@ class Plan(unittest.TestCase):
                 mock.patch('sys.stdout', output), mock.patch('sys.stderr', io.StringIO()):
             pkgrepo.os.environ.pop('GITHUB_OUTPUT', None)
             pkgrepo.plan(mock.Mock(package=None))
-        return dict(line.split('=', 1) for line in output.getvalue().splitlines() if '=' in line)
+        result = dict(line.split('=', 1) for line in output.getvalue().splitlines() if '=' in line)
+        # Both rounds: what the push builds at all.
+        result['all'] = pkgrepo.json.dumps({'include': pkgrepo.json.loads(result['matrix'])['include'] +
+                                            pkgrepo.json.loads(result['matrix2'])['include']})
+        return result
 
     def everything(self):
         return {(base, arch) + (() if repository == 'orchard' else (repository,)):
@@ -162,7 +166,7 @@ class Plan(unittest.TestCase):
 
     def test_an_empty_repository_builds_each_package_for_its_architectures(self):
         result = self.plan({})
-        builds = {(b['package'], b['base'], b['arch']) for b in pkgrepo.json.loads(result['matrix'])['include']}
+        builds = {(b['package'], b['base'], b['arch']) for b in pkgrepo.json.loads(result['all'])['include']}
         self.assertIn(('mesa', 'arch', 'aarch64'), builds)
         self.assertIn(('mesa', 'arch', 'armv7h'), builds)
         self.assertIn(('omacalc', 'arch', 'armv7h'), builds)
@@ -174,15 +178,15 @@ class Plan(unittest.TestCase):
 
     def test_a_package_waiting_for_its_first_release_is_not_built(self):
         with mock.patch.object(pkgrepo, 'waiting', lambda name: name == 'omarchy-a'):
-            builds = {b['package'] for b in pkgrepo.json.loads(self.plan({})['matrix'])['include']}
+            builds = {b['package'] for b in pkgrepo.json.loads(self.plan({})['all'])['include']}
         self.assertNotIn('omarchy-a', builds)
         with mock.patch.object(pkgrepo, 'waiting', lambda name: False):
-            builds = {(b['package'], b['arch']) for b in pkgrepo.json.loads(self.plan({})['matrix'])['include']}
+            builds = {(b['package'], b['arch']) for b in pkgrepo.json.loads(self.plan({})['all'])['include']}
         self.assertLessEqual({('omarchy-a', 'aarch64'), ('omarchy-a', 'armv7h')}, builds)
 
     def test_a_long_build_gets_more_time(self):
         with mock.patch.dict(pkgrepo.TIMEOUTS, {'mesa': 300}):
-            builds = pkgrepo.json.loads(self.plan({})['matrix'])['include']
+            builds = pkgrepo.json.loads(self.plan({})['all'])['include']
         timeouts = {b['package']: b['timeout'] for b in builds}
         self.assertEqual(timeouts['labwc'], 90)
         self.assertEqual(timeouts['mesa'], 300)
@@ -226,6 +230,36 @@ class Plan(unittest.TestCase):
         with self.assertRaises(SystemExit) as stopped:
             self.plan(self.everything(), {'labwc': {'recipe': 'the digest of other patches'}})
         self.assertIn('Raise pkgrel', str(stopped.exception))
+
+    def test_a_package_that_needs_another_of_the_push_builds_after_it(self):
+        # wpewebkit on aarch64 needs wgpu-native: a push that moves both builds it second, against
+        # the first round's wgpu-native; armv7h WebKit needs no wgpu-native and builds first.
+        published = self.everything()
+        published[('arch', 'aarch64')]['wgpu-native'] = '0-1'
+        published[('arch', 'aarch64')]['wpewebkit'] = '0-1'
+        published[('arch', 'armv7h')]['wpewebkit'] = '0-1'
+        result = self.plan(published)
+        first = [(b['package'], b['arch']) for b in pkgrepo.json.loads(result['matrix'])['include']]
+        then = pkgrepo.json.loads(result['matrix2'])['include']
+        self.assertEqual(sorted(first), [('wgpu-native', 'aarch64'), ('wpewebkit', 'armv7h')])
+        self.assertEqual([(b['package'], b['arch'], b['needs'], b['artifacts']) for b in then],
+                         [('wpewebkit', 'aarch64', 'wgpu-native', 'package-arch-aarch64-wgpu-native')])
+        self.assertEqual(result['any2'], 'true')
+
+    def test_alone_it_builds_in_the_first_round_against_the_published_one(self):
+        published = self.everything()
+        published[('arch', 'aarch64')]['wpewebkit'] = '0-1'
+        result = self.plan(published)
+        self.assertEqual([b['package'] for b in pkgrepo.json.loads(result['matrix'])['include']], ['wpewebkit'])
+        self.assertEqual((result['matrix2'], result['any2']), ('{"include": []}', 'false'))
+
+    def test_an_empty_repository_still_plans_in_two_rounds(self):
+        result = self.plan({})
+        first = {(b['package'], b['arch']) for b in pkgrepo.json.loads(result['matrix'])['include']}
+        then = {(b['package'], b['arch']) for b in pkgrepo.json.loads(result['matrix2'])['include']}
+        self.assertIn(('wgpu-native', 'aarch64'), first)
+        self.assertIn(('wpewebkit', 'aarch64'), then)
+        self.assertFalse(first & then)
 
 
 def apkindex(packages, signed=True):
@@ -735,3 +769,108 @@ class Edge(unittest.TestCase):
         self.assertEqual(pkgrepo.selected_twins(package='omaweb'), ['omaweb-dev'])
         self.assertEqual(pkgrepo.selected_twins(pkgrepo.ORCHARD), [])
 
+
+
+class WebKitReleases(unittest.TestCase):
+    """wpewebkit follows WebKit's stable releases from wpewebkit.org's release directory."""
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.packages = Path(self.directory.name)
+        shutil.copytree(ROOT / 'packages/wpewebkit', self.packages / 'wpewebkit')
+        self.archive = b'the 2.54.5 archive'
+        self.digest = hashlib.sha256(self.archive).hexdigest()
+
+    def tearDown(self):
+        self.directory.cleanup()
+
+    def site(self, versions, digest=None):
+        listing = ''.join(f'<a href="wpewebkit-{v}.tar.xz">wpewebkit-{v}.tar.xz</a>' for v in versions)
+        def fetch(url, binary=True, **_):
+            if url.endswith('/releases/'):
+                return listing
+            if url.endswith('.sums'):
+                return f'wpewebkit-x.tar.xz (47 MiB)\n   sha256sum: {digest or self.digest}\n'
+            return self.archive if url.endswith('.tar.xz') else b'signature'
+        return fetch
+
+    def follow(self, versions, digest=None, patches=None, signature=None):
+        with mock.patch.object(pkgrepo, 'PACKAGES', self.packages), \
+                mock.patch.object(pkgrepo, 'fetch', self.site(versions, digest)), \
+                mock.patch.object(pkgrepo, 'patches_apply', patches or (lambda *a: None)), \
+                mock.patch.object(pkgrepo, 'signature_valid', signature or (lambda *a: 'F' * 40)), \
+                mock.patch('sys.stdout', io.StringIO()):
+            moved = pkgrepo.release_index_follow('wpewebkit')
+            pkgrepo.check()
+            return moved, pkgrepo.recipe('wpewebkit'), pkgrepo.pin('wpewebkit')
+
+    def test_stable_releases_are_the_even_minor_versions(self):
+        self.assertTrue(pkgrepo.stable_release('2.54.5'))
+        self.assertTrue(pkgrepo.stable_release('2.56.0'))
+        self.assertFalse(pkgrepo.stable_release('2.55.1'))
+
+    def test_a_new_stable_release_moves_the_recipe(self):
+        moved, built, pin = self.follow(['2.54.4', '2.54.5', '2.55.1'])
+        self.assertTrue(moved)
+        self.assertEqual(built['version'], '1:2.54.5-1')
+        self.assertIn(self.digest, built['text'])
+        self.assertEqual((pin['version'], pin['sha256']), ('2.54.5', self.digest))
+        self.assertEqual(pin['url'], 'https://wpewebkit.org/releases/wpewebkit-2.54.5.tar.xz')
+
+    def test_a_development_release_or_the_pinned_one_moves_nothing(self):
+        moved, built, _ = self.follow(['2.54.4', '2.55.1'])
+        self.assertFalse(moved)
+        self.assertEqual(built['pkgver'], '2.54.4')
+
+    def test_an_archive_unlike_its_published_checksum_moves_nothing(self):
+        with self.assertRaises(pkgrepo.FollowError):
+            self.follow(['2.54.5'], digest='0' * 64)
+        self.assertEqual(pkgrepo.json.loads((self.packages / 'wpewebkit/source.json').read_text())['version'], '2.54.4')
+
+    def test_a_patch_that_no_longer_applies_moves_nothing(self):
+        def patches(*_):
+            raise pkgrepo.FollowError('0002 does not apply')
+        with self.assertRaises(pkgrepo.FollowError):
+            self.follow(['2.54.5'], patches=patches)
+        self.assertIn('pkgver=2.54.4', (self.packages / 'wpewebkit/arch/PKGBUILD').read_text())
+
+    def test_the_patch_check_applies_the_recipes_patches_with_no_fuzz(self):
+        # A real archive and a real patch: the line it changes is there, then it is not.
+        def archive(line):
+            data = io.BytesIO()
+            with tarfile.open(fileobj=data, mode='w:xz') as tar:
+                content = f'one\n{line}\nthree\n'.encode()
+                member = tarfile.TarInfo('wpewebkit-9.0.0/a.txt')
+                member.size = len(content)
+                tar.addfile(member, io.BytesIO(content))
+            return data.getvalue()
+        package = self.packages / 'wpewebkit'
+        shutil.rmtree(package / 'patches')
+        (package / 'patches').mkdir()
+        (package / 'patches/0001-a.patch').write_text(
+            '--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+2\n three\n')
+        with mock.patch.object(pkgrepo, 'PACKAGES', self.packages), \
+                mock.patch.object(pkgrepo, 'recipe_patches', lambda name: ['0001-a.patch']):
+            pkgrepo.patches_apply('wpewebkit', archive('two'), 'wpewebkit-9.0.0')
+            with self.assertRaises(pkgrepo.FollowError) as failed:
+                pkgrepo.patches_apply('wpewebkit', archive('deux'), 'wpewebkit-9.0.0')
+        self.assertIn('0001-a.patch does not apply', str(failed.exception))
+
+    def test_the_recipe_names_its_patches_in_order(self):
+        self.assertEqual(pkgrepo.recipe_patches('wpewebkit')[:2],
+                         ['0001-bindings-Hasher.pm-32-bit-Perl.patch', '0001-skia-skip-filters-outside-damage.patch'])
+        self.assertEqual(sorted(pkgrepo.recipe_patches('wpewebkit')),
+                         sorted(p.name for p in (ROOT / 'packages/wpewebkit/patches').glob('*.patch')))
+
+    def test_bump_reports_a_release_it_cannot_take_and_moves_the_rest(self):
+        def follow(name, version=None):
+            raise pkgrepo.FollowError('0002 does not apply')
+        with mock.patch.object(pkgrepo, 'release_index_follow', follow), \
+                mock.patch.object(pkgrepo, 'bump_one', lambda name, tag=None: False), \
+                mock.patch.object(pkgrepo, 'orchard_follow', lambda kernels, tag=None: []), \
+                mock.patch.object(pkgrepo, 'orchard_dev_follow', lambda dev, tag=None: []), \
+                mock.patch.object(pkgrepo, 'edge_follow', lambda twins: []), \
+                mock.patch('sys.stdout', io.StringIO()) as out, tempfile.NamedTemporaryFile('r') as github, \
+                mock.patch.dict('os.environ', {'GITHUB_OUTPUT': github.name}):
+            pkgrepo.bump(SimpleNamespace(tag=None, repository=None, package=None))
+            self.assertIn('failed=wpewebkit', github.read())
+        self.assertIn('::error', out.getvalue())
