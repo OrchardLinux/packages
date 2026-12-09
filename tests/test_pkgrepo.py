@@ -689,13 +689,14 @@ class Edge(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             packages = self.copy(directory, 'omaweb', 'omaweb-dev')
             with mock.patch.object(pkgrepo, 'PACKAGES', packages), mock.patch('sys.stdout', io.StringIO()):
+                before = int(pkgrepo.recipe('omaweb-dev')['pkgrel'])
                 path = packages / 'omaweb/arch/PKGBUILD'
-                path.write_text(path.read_text().replace("depends=('qt6-base'", "depends=('qt6-svg' 'qt6-base'"))
+                path.write_text(path.read_text().replace("depends=('qt6-base'", "depends=('qt6-imageformats' 'qt6-base'"))
                 with self.assertRaises(SystemExit):
                     pkgrepo.check()
                 pkgrepo.twins_command(None)
-                self.assertEqual(pkgrepo.recipe('omaweb-dev')['pkgrel'], '2')
-                self.assertIn("'qt6-svg'", pkgrepo.recipe('omaweb-dev')['text'])
+                self.assertEqual(pkgrepo.recipe('omaweb-dev')['pkgrel'], str(before + 1))
+                self.assertIn("'qt6-imageformats'", pkgrepo.recipe('omaweb-dev')['text'])
                 # A release that moves omaweb leaves its twin as it is.
                 self.assertFalse(pkgrepo.write_twin('omaweb-dev'))
 

@@ -13,13 +13,13 @@
 pkgname=omaweb-dev
 _commit=89c17f92a58c4f207b51cc997bb56f71fc1d04bc
 pkgver=0.1.1.96.g89c17f92a58
-pkgrel=1
+pkgrel=2
 pkgdesc="Very light touch browser for Omarchy A's low-spec devices (Qt Quick, WPE WebKit)"
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omaweb'
 license=('MIT' 'CC-BY-3.0')
 # wpewebkit brings wpe-platform-2.0, EGL (mesa/libglvnd) and GLib.
-depends=('qt6-base' 'qt6-declarative' 'wpewebkit' 'hicolor-icon-theme')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'wpewebkit' 'hicolor-icon-theme')
 makedepends=('cmake' 'ninja' 'pkgconf')
 source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
 sha256sums=('1bde9ba5023f1636f1fa3d88547655d9b73b62f52d83217cf0b0beb524e2057e')
