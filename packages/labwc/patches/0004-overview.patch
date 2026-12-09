@@ -37,15 +37,16 @@ index d0c55cf..dcf2a43 100644
  	struct wlr_layer_shell_v1 *layer_shell;
 diff --git a/include/overview-math.h b/include/overview-math.h
 new file mode 100644
-index 0000000..1a9080e
+index 0000000..dd019d2
 --- /dev/null
 +++ b/include/overview-math.h
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,260 @@
 +/* SPDX-License-Identifier: GPL-2.0-only */
 +#ifndef LABWC_OVERVIEW_MATH_H
 +#define LABWC_OVERVIEW_MATH_H
 +#include <math.h>
 +#include <stdbool.h>
++#include <stdint.h>
 +
 +/*
 + * The parts of the overview that are plain arithmetic: where the cards go
@@ -154,6 +155,90 @@ index 0000000..1a9080e
 +		return 0;
 +	}
 +	return progress >= 0.5;
++}
++
++/*
++ * A finger's speed along one axis, from its motion samples of the last
++ * OVERVIEW_VELOCITY_WINDOW_MS: the way from the oldest of them to the
++ * newest. Measured, not averaged up from nothing, so a flick of two or
++ * three events reads its real speed.
++ */
++#define OVERVIEW_VELOCITY_WINDOW_MS 50
++#define OVERVIEW_VELOCITY_SAMPLES 16
++
++struct overview_velocity {
++	double pos[OVERVIEW_VELOCITY_SAMPLES];
++	uint32_t time[OVERVIEW_VELOCITY_SAMPLES];
++	int count; /* kept, up to OVERVIEW_VELOCITY_SAMPLES */
++	int next;  /* where the next one goes */
++};
++
++static inline void
++overview_velocity_reset(struct overview_velocity *v)
++{
++	v->count = 0;
++	v->next = 0;
++}
++
++static inline void
++overview_velocity_add(struct overview_velocity *v, double pos, uint32_t time)
++{
++	v->pos[v->next] = pos;
++	v->time[v->next] = time;
++	v->next = (v->next + 1) % OVERVIEW_VELOCITY_SAMPLES;
++	if (v->count < OVERVIEW_VELOCITY_SAMPLES) {
++		v->count++;
++	}
++}
++
++/* When the newest sample came; 0 without one. */
++static inline uint32_t
++overview_velocity_last_time(const struct overview_velocity *v)
++{
++	return v->count ? v->time[(v->next + OVERVIEW_VELOCITY_SAMPLES - 1)
++		% OVERVIEW_VELOCITY_SAMPLES] : 0;
++}
++
++/*
++ * Logical pixels per second, signed as the positions go. Without an earlier
++ * sample inside the window (the finger had paused), the last one before it.
++ */
++static inline double
++overview_velocity_get(const struct overview_velocity *v)
++{
++	const int n = OVERVIEW_VELOCITY_SAMPLES;
++	int newest = (v->next + n - 1) % n, oldest = -1;
++	uint32_t span = 0;
++	for (int i = 1; i < v->count; i++) {
++		int k = (newest + n - i) % n;
++		uint32_t age = v->time[newest] - v->time[k];
++		if (age > OVERVIEW_VELOCITY_WINDOW_MS && span > 0) {
++			break;
++		}
++		oldest = k;
++		span = age;
++	}
++	if (oldest < 0 || span == 0) {
++		return 0;
++	}
++	return (v->pos[newest] - v->pos[oldest]) * 1000.0 / span;
++}
++
++/*
++ * A card lifted in the overview and let go: whether it closes. Lifted past
++ * OVERVIEW_CLOSE_LIFT of its height, or flicked up faster than
++ * OVERVIEW_CLOSE_SPEED (logical pixels per second, @up_speed positive up)
++ * once it has left its place by OVERVIEW_CLOSE_FLICK_LIFT.
++ */
++#define OVERVIEW_CLOSE_LIFT 0.25
++#define OVERVIEW_CLOSE_SPEED 300.0
++#define OVERVIEW_CLOSE_FLICK_LIFT 8.0
++
++static inline bool
++overview_lift_closes(double lift, double card_height, double up_speed)
++{
++	return lift > card_height * OVERVIEW_CLOSE_LIFT
++		|| (up_speed > OVERVIEW_CLOSE_SPEED && lift > OVERVIEW_CLOSE_FLICK_LIFT);
 +}
 +
 +/*
@@ -832,10 +917,10 @@ index 151030a..8c8b997 100644
  	regions_destroy(seat, &output->regions);
 diff --git a/src/overview.c b/src/overview.c
 new file mode 100644
-index 0000000..58adb0b
+index 0000000..2714984
 --- /dev/null
 +++ b/src/overview.c
-@@ -0,0 +1,2159 @@
+@@ -0,0 +1,2166 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#include "overview.h"
 +#include <assert.h>
@@ -1006,6 +1091,7 @@ index 0000000..58adb0b
 +		double velocity; /* along the drag, logical pixels per second */
 +		double last_pos;
 +		uint32_t last_time;
++		struct overview_velocity lift; /* up and down, for a card's lift */
 +	} press;
 +} ov;
 +
@@ -2706,6 +2792,8 @@ index 0000000..58adb0b
 +	ov.press.card = ov.state == TRACKING ? NULL : card_at(lx, ly, &part);
 +	ov.press.x0 = ov.press.x = lx;
 +	ov.press.y0 = ov.press.y = ly;
++	overview_velocity_reset(&ov.press.lift);
++	overview_velocity_add(&ov.press.lift, ly, time_msec);
 +	ov.press.scroll0 = ov.scroll;
 +	ov.press.velocity = 0;
 +	ov.press.last_time = time_msec;
@@ -2720,6 +2808,7 @@ index 0000000..58adb0b
 +	}
 +	ov.press.x = lx;
 +	ov.press.y = ly;
++	overview_velocity_add(&ov.press.lift, ly, time_msec);
 +	double dx = lx - ov.press.x0, dy = ly - ov.press.y0;
 +	if (ov.press.drag == DRAG_UNDECIDED) {
 +		if (hypot(dx, dy) < 10) {
@@ -2777,8 +2866,11 @@ index 0000000..58adb0b
 +	/* A finger that rested before lifting has no speed left. */
 +	double velocity = time_msec - ov.press.last_time > 80 ? 0 : ov.press.velocity;
 +	if (ov.press.drag == DRAG_LIFT && card) {
-+		if (card->lift > card->height * 0.3 || (velocity < -500 && card->lift > 20)) {
-+			card->lift_velocity = fmax(-velocity, 0);
++		/* The speed of the last moments of the flick, upwards. */
++		double up = time_msec - overview_velocity_last_time(&ov.press.lift) > 80
++			? 0 : -overview_velocity_get(&ov.press.lift);
++		if (overview_lift_closes(card->lift, card->height, up)) {
++			card->lift_velocity = fmax(up, 0);
 +			close_card(card);
 +		}
 +	} else if (ov.press.drag == DRAG_SCROLL && ov.row) {

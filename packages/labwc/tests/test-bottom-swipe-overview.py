@@ -2,8 +2,9 @@
 """Compile the bottom swipe's way into the overview against stubs (0013, 0014).
 
 Run by check(): test-bottom-swipe-overview.py SOURCE. The overview follows
-the finger and holds open; going on, the cards shrink on (0 to 1 between
-EDGE_RECEDE and EDGE_GONE), and letting go past EDGE_FAR is the home screen.
+the finger, fast or slow, and holds open; going on, the cards shrink on (0 to
+1 between EDGE_RECEDE and EDGE_GONE), and letting go past EDGE_FAR is the home
+screen. Only letting go can be a flick.
 """
 from pathlib import Path
 import re
@@ -28,9 +29,9 @@ def function(name):
     return touch[match.start():end]
 
 
-fixture = '#include <assert.h>\n#include <math.h>\n#include <stdbool.h>\n#include <stddef.h>\n' + defines + r'''
-static struct { double height; } edge;
-''' + function('edge_end_target') + '\n' + function('edge_overview_travel') + '\n' + function('edge_far_progress') + r'''
+fixture = '#include <assert.h>\n#include <math.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include "overview-math.h"\n' + defines + r'''
+static struct { double height; struct overview_velocity speed; } edge;
+''' + function('edge_end_target') + '\n' + function('edge_flicked') + '\n' + function('edge_overview_travel') + '\n' + function('edge_far_progress') + r'''
 int main(void) {
     edge.height = 1000;
 #define NEAR(a, b) (fabs((a) - (b)) < 1e-6)
@@ -52,6 +53,18 @@ int main(void) {
     assert(edge_end_target(100, true) == 1);
     assert(edge_end_target(60, true) == 0);
     assert(edge_end_target(30, false) == 1);   /* slow: the overview settles it */
+    /* A flick is the finger still going fast as it lifts, not how it went
+     * while it was down. */
+    overview_velocity_reset(&edge.speed);
+    for (int i = 0; i <= 10; i++) {
+        overview_velocity_add(&edge.speed, i * 20, 1000 + i * 10);  /* 2000 px/s */
+    }
+    assert(edge_flicked(1100));
+    assert(edge_flicked(1180) && !edge_flicked(1181));  /* rested 80 ms: no */
+    for (int i = 1; i <= 6; i++) {
+        overview_velocity_add(&edge.speed, 200 + i * 2, 1100 + i * 10);  /* 200 px/s */
+    }
+    assert(!edge_flicked(1160));                   /* fast, then slowed down */
     return 0;
 }
 '''
@@ -59,7 +72,8 @@ with tempfile.TemporaryDirectory() as work:
     c = Path(work) / 'edge.c'
     c.write_text(fixture)
     binary = Path(work) / 'edge'
-    subprocess.run(['cc', '-Wall', '-Werror', '-o', str(binary), str(c), '-lm'], check=True)
+    subprocess.run(['cc', '-Wall', '-Werror', '-I', str(source / 'include'), '-o', str(binary), str(c), '-lm'],
+                   check=True)
     subprocess.run([str(binary)], check=True)
 config = (source / 'src/config/rcxml.c').read_text()
 assert '"bottomSwipeOverview"' in config and '"bottomSwipeFarCommand"' not in config
