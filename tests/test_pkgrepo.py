@@ -607,6 +607,17 @@ class Record(unittest.TestCase):
             self.assertNotIn('sha256', json.loads(state.read_text())['linux-orchard-dev-apple-16k'])
 
 
+    def test_record_finds_an_epoch_package_by_its_dotted_file_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files, state = Path(tmp), Path(tmp) / 'built.json'
+            with mock.patch.object(pkgrepo, 'recipe', return_value={'version': '1:27.0.0.13-1'}), \
+                    mock.patch.object(pkgrepo, 'recipe_digest', return_value='d'):
+                pkg = files / 'mesa-1.27.0.0.13-1-aarch64.pkg.tar.zst'
+                pkg.write_bytes(b'mesa')
+                pkgrepo.record(SimpleNamespace(state=str(state), names=['mesa'], base='arch', files=tmp, kernels=None))
+            self.assertEqual(json.loads(state.read_text())['mesa']['file'], pkg.name)
+
+
 class KeptKernels(unittest.TestCase):
     def test_release_kernel_packages_are_kept_for_good(self):
         with tempfile.TemporaryDirectory() as tmp:
