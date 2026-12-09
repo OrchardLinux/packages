@@ -84,8 +84,8 @@ jobs:
           MOVED: ${{ steps.bump.outputs.moved }} ${{ steps.ios.outputs.moved }}
           EDGE: ${{ steps.bump.outputs.edge }}
         run: |
-          moved=$(echo $MOVED) edge=$(echo $EDGE)
-          message=${moved:+${moved// /, }: the source's new release}
+          moved=$(echo $MOVED) edge=$(echo $EDGE) message=
+          [[ -z $moved ]] || message="${moved// /, }: the source's new release"
           [[ -z $edge ]] || message+="${message:+; }${edge// /, }: the source's main moved"
           ci/commit-and-build "$message"
   installable:
