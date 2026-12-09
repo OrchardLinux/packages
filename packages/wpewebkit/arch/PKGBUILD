@@ -6,6 +6,33 @@
 # armv7h changes (45e46525aa08). Hasher.pm produces identical IDL tables
 # on 32- and 64-bit Perl. The Skia backport skips filters outside damage.
 # The WPE WebGPU backend uses Vulkan, available on our aarch64 targets.
+#
+# Orchard: following WebKit's releases
+#
+# Nobody bumps this recipe by hand. The follow-sources workflow
+# (`tools/pkgrepo bump`, release_index_follow) watches
+# https://wpewebkit.org/releases/ (source.json "index") and moves pkgver to
+# each new stable release (an even minor version: 2.54.x, 2.56.0), with
+# pkgrel 1, once:
+#  - the archive's SHA-256 matches the published wpewebkit-X.Y.Z.tar.xz.sums,
+#  - wpewebkit-X.Y.Z.tar.xz.asc is a good signature by one of source.json
+#    "signers" (the release keys of https://wpewebkit.org/release/verify/,
+#    kept in ../keys/), and
+#  - every patch below applies with `patch --fuzz=0`, as prepare() applies it.
+# It commits that to main and the build publishes it. When a patch stops
+# applying, the follow run fails with patch's output and moves nothing: then
+# it is our work.
+#
+# To update a patch: apply the series to the new release's tree in order,
+# fix the one that fails, regenerate it with `git diff` (or `diff -u`) from
+# the tree's top directory (paths a/... b/...), put its new sha256 into
+# sha256sums, and push; the next follow run (or `tools/pkgrepo bump --package
+# wpewebkit`) takes the release. To drop a patch that the release already
+# carries (WebKit took it upstream): remove the file from patches/, from
+# source=() and its line from sha256sums. The Hasher.pm patch goes with the
+# hash checks in prepare() and check() (and ../tests/webkit-hashtable-scan.py).
+# A new stable series (2.56.0) can also need Arch's recipe changes (new
+# dependencies or CMake options): compare with Arch's extra/wpewebkit.
 
 pkgname=wpewebkit
 epoch=1
