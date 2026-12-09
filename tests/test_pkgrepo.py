@@ -142,8 +142,10 @@ class Recipes(unittest.TestCase):
 class Plan(unittest.TestCase):
     def plan(self, published, recorded=None):
         output = io.StringIO()
-        with mock.patch.object(pkgrepo, 'published', lambda arch, base='arch': published.get((base, arch), {})), \
-                mock.patch.object(pkgrepo, 'state', lambda arch, base='arch': recorded or {}), \
+        def index(arch, base='arch', repository='orchard'):
+            return published.get((base, arch) if repository == 'orchard' else (base, arch, repository), {})
+        with mock.patch.object(pkgrepo, 'published', index), \
+                mock.patch.object(pkgrepo, 'state', lambda arch, base='arch', repository='orchard': recorded or {}), \
                 mock.patch.dict('os.environ', {}, clear=False), \
                 mock.patch('sys.stdout', output), mock.patch('sys.stderr', io.StringIO()):
             pkgrepo.os.environ.pop('GITHUB_OUTPUT', None)
@@ -151,9 +153,11 @@ class Plan(unittest.TestCase):
         return dict(line.split('=', 1) for line in output.getvalue().splitlines() if '=' in line)
 
     def everything(self):
-        return {(base, arch): {name: pkgrepo.recipe(name, base)['version'] for name in pkgrepo.names(base)
-                               if arch in pkgrepo.recipe(name, base)['arch']}
-                for base, row in pkgrepo.BASES.items() for arch in row['arches']}
+        return {(base, arch) + (() if repository == 'orchard' else (repository,)):
+                {name: pkgrepo.recipe(name, base)['version'] for name in pkgrepo.names(base, repository)
+                 if arch in pkgrepo.recipe(name, base)['arch']}
+                for base, row in pkgrepo.BASES.items() for arch in row['arches']
+                for repository in pkgrepo.REPOSITORIES}
 
     def test_an_empty_repository_builds_each_package_for_its_architectures(self):
         result = self.plan({})
@@ -197,7 +201,7 @@ class Plan(unittest.TestCase):
                 mock.patch('sys.stdout', io.StringIO()) as out:
             path = pkgrepo.Path(tmp) / 'orchard.db'
             path.write_bytes(b'')
-            pkgrepo.dropped(mock.Mock(index=str(path), base='arch'))
+            pkgrepo.dropped(mock.Mock(index=str(path), base='arch', repository='orchard'))
         self.assertEqual(out.getvalue(), 'qt6-base\n')
 
     def test_nothing_builds_when_every_version_is_published(self):
@@ -244,8 +248,8 @@ class Local(unittest.TestCase):
 
     def run_local(self, published, recorded=None):
         output = io.StringIO()
-        with mock.patch.object(pkgrepo, 'published', lambda arch, base='arch': published), \
-                mock.patch.object(pkgrepo, 'state', lambda arch, base='arch': recorded or {}), \
+        with mock.patch.object(pkgrepo, 'published', lambda arch, base='arch', repository='orchard': published), \
+                mock.patch.object(pkgrepo, 'state', lambda arch, base='arch', repository='orchard': recorded or {}), \
                 mock.patch('sys.stdout', output):
             pkgrepo.local(SimpleNamespace(arch='aarch64', names=self.NAMES))
         return {row['name']: row for row in json.loads(output.getvalue())['packages']}, \
@@ -322,7 +326,8 @@ class Orchard(unittest.TestCase):
                 mock.patch.dict('os.environ', {}, clear=False), tempfile.NamedTemporaryFile('r') as github:
             pkgrepo.os.environ['GITHUB_OUTPUT'] = github.name
             pkgrepo.bump(SimpleNamespace(**{'repository': None, 'package': None, 'tag': None, **args}))
-            output.write(github.read())
+            # No twin moved: these sources have none.
+            output.write(github.read().replace('edge=\n', ''))
         return output.getvalue()
 
     def pinned(self):
@@ -581,7 +586,7 @@ class OrchardDev(unittest.TestCase):
                 tempfile.NamedTemporaryFile('r') as github, mock.patch.dict('os.environ', {'GITHUB_OUTPUT': ''}):
             pkgrepo.os.environ['GITHUB_OUTPUT'] = github.name
             pkgrepo.bump(SimpleNamespace(repository='OrchardLinux/orchard', package=None, tag=None))
-            self.assertEqual(github.read(), 'moved=' + ' '.join(DEV) + '\n')
+            self.assertEqual(github.read(), 'moved=' + ' '.join(DEV) + '\nedge=\n')
 
 
 class Record(unittest.TestCase):
@@ -595,15 +600,15 @@ class Record(unittest.TestCase):
             pkg = files / f'linux-orchard-dev-apple-16k-{arch_version}-aarch64.pkg.tar.zst'
             pkg.write_bytes(b'pacman data')
             with mock.patch('sys.stdout', io.StringIO()):
-                pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='alpine', files=tmp, kernels=None))
+                pkgrepo.record(SimpleNamespace(state=str(state), repository='orchard', names=['linux-orchard-dev-apple-16k'], base='alpine', files=tmp, kernels=None))
             entry = json.loads(state.read_text())['linux-orchard-dev-apple-16k']
             self.assertEqual((entry['file'], entry['bytes'], entry['sha256']),
                              (apk.name, 8, hashlib.sha256(b'apk data').hexdigest()))
             state.unlink()
-            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=tmp, kernels=None))
+            pkgrepo.record(SimpleNamespace(state=str(state), repository='orchard', names=['linux-orchard-dev-apple-16k'], base='arch', files=tmp, kernels=None))
             self.assertEqual(json.loads(state.read_text())['linux-orchard-dev-apple-16k']['file'], pkg.name)
             # Without --files, as before.
-            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-dev-apple-16k'], base='arch', files=None, kernels=None))
+            pkgrepo.record(SimpleNamespace(state=str(state), repository='orchard', names=['linux-orchard-dev-apple-16k'], base='arch', files=None, kernels=None))
             self.assertNotIn('sha256', json.loads(state.read_text())['linux-orchard-dev-apple-16k'])
 
 
@@ -614,7 +619,7 @@ class Record(unittest.TestCase):
                     mock.patch.object(pkgrepo, 'recipe_digest', return_value='d'):
                 pkg = files / 'mesa-1.27.0.0.13-1-aarch64.pkg.tar.zst'
                 pkg.write_bytes(b'mesa')
-                pkgrepo.record(SimpleNamespace(state=str(state), names=['mesa'], base='arch', files=tmp, kernels=None))
+                pkgrepo.record(SimpleNamespace(repository='orchard', state=str(state), names=['mesa'], base='arch', files=tmp, kernels=None))
             self.assertEqual(json.loads(state.read_text())['mesa']['file'], pkg.name)
 
 
@@ -627,7 +632,7 @@ class KeptKernels(unittest.TestCase):
             pkg.write_bytes(b'release kernel')
             dev_version = pkgrepo.recipe('linux-orchard-dev-apple-16k')['version']
             (files / f'linux-orchard-dev-apple-16k-{dev_version}-aarch64.pkg.tar.zst').write_bytes(b'dev kernel')
-            pkgrepo.record(SimpleNamespace(state=str(state), names=['linux-orchard-apple-16k', 'linux-orchard-dev-apple-16k'],
+            pkgrepo.record(SimpleNamespace(state=str(state), repository='orchard', names=['linux-orchard-apple-16k', 'linux-orchard-dev-apple-16k'],
                                            base='arch', files=tmp, kernels=str(kept)))
             listed = json.loads(kept.read_text())
             self.assertEqual(list(listed), ['linux-orchard-apple-16k'], 'dev builds are not kept')
@@ -639,3 +644,87 @@ class KeptKernels(unittest.TestCase):
                 pkgrepo.prune(SimpleNamespace(base='arch', index=[str(empty)], kept=str(kept),
                                               assets=[pkg.name, 'old-1-1-aarch64.pkg.tar.zst']))
             self.assertEqual(out.getvalue().split(), ['old-1-1-aarch64.pkg.tar.zst'])
+
+
+class Edge(unittest.TestCase):
+    """[orchard-edge]: the -dev twins, built from their source's main."""
+    TWINS = ['omacam-dev', 'omactivity-dev', 'omarchy-a-dev', 'omaweb-dev']
+
+    def test_the_twins_are_orchard_edges_and_nothing_else_is(self):
+        self.assertEqual(pkgrepo.twins(), self.TWINS)
+        self.assertEqual(pkgrepo.names('arch', pkgrepo.EDGE), self.TWINS)
+        self.assertNotIn('omarchy-a', pkgrepo.names('arch', pkgrepo.EDGE))
+        self.assertEqual(pkgrepo.names('alpine', pkgrepo.EDGE), [])
+        # The dev kernel packages stay in [orchard]: every channel uses them.
+        self.assertIn('linux-orchard-dev-apple-16k', pkgrepo.names('arch', 'orchard'))
+        self.assertEqual(pkgrepo.server('aarch64', 'arch', pkgrepo.EDGE),
+                         f'https://github.com/{pkgrepo.REPOSITORY}/releases/download/repo-edge-aarch64')
+        self.assertEqual(pkgrepo.index_name('arch', pkgrepo.EDGE), 'orchard-edge.db')
+
+    def test_a_twin_provides_and_conflicts_with_its_package_and_replaces_nothing(self):
+        for name in self.TWINS:
+            release = pkgrepo.pin(name)['twin']
+            text = pkgrepo.recipe(name)['text']
+            self.assertIn(f'provides+=("{release}=${{pkgver}}")', text)
+            self.assertIn(f'conflicts+=({release})', text)
+            self.assertNotIn('replaces', text)
+            self.assertEqual(pkgrepo.recipe(name)['arch'], pkgrepo.recipe(release)['arch'])
+            self.assertIn(release, pkgrepo.relations(name, 'aarch64')[1])
+            self.assertEqual(pkgrepo.recipe(name)['pkgver'], pkgrepo.tracked_pkgver(pkgrepo.pin(name)))
+
+    def test_plan_builds_twins_for_orchard_edge(self):
+        published = Plan.everything(None)
+        del published[('arch', 'aarch64', pkgrepo.EDGE)]['omaweb-dev']
+        result = Plan.plan(None, published)
+        builds = [(b['package'], b['arch']) for b in json.loads(result['matrix'])['include']]
+        self.assertEqual(builds, [('omaweb-dev', 'aarch64')])
+
+    def copy(self, directory, *names):
+        packages = Path(directory)
+        for name in names:
+            shutil.copytree(ROOT / 'packages' / name, packages / name)
+        return packages
+
+    def test_a_changed_package_recipe_needs_the_twin_written_again_with_a_new_pkgrel(self):
+        with tempfile.TemporaryDirectory() as directory:
+            packages = self.copy(directory, 'omaweb', 'omaweb-dev')
+            with mock.patch.object(pkgrepo, 'PACKAGES', packages), mock.patch('sys.stdout', io.StringIO()):
+                before = int(pkgrepo.recipe('omaweb-dev')['pkgrel'])
+                path = packages / 'omaweb/arch/PKGBUILD'
+                path.write_text(path.read_text().replace("depends=('qt6-base'", "depends=('qt6-imageformats' 'qt6-base'"))
+                with self.assertRaises(SystemExit):
+                    pkgrepo.check()
+                pkgrepo.twins_command(None)
+                self.assertEqual(pkgrepo.recipe('omaweb-dev')['pkgrel'], str(before + 1))
+                self.assertIn("'qt6-imageformats'", pkgrepo.recipe('omaweb-dev')['text'])
+                # A release that moves omaweb leaves its twin as it is.
+                self.assertFalse(pkgrepo.write_twin('omaweb-dev'))
+
+    def test_a_new_main_commit_moves_the_twin(self):
+        with tempfile.TemporaryDirectory() as directory:
+            packages = self.copy(directory, 'omaweb', 'omaweb-dev')
+            old = pkgrepo.json.loads((packages / 'omaweb-dev/source.json').read_text())
+            def api(path):
+                if path.endswith('/releases/latest'):
+                    return {'tag_name': 'v9.0.0'}
+                return {'sha': 'd' * 40}
+            link = {'Link': '<https://api.github.com/x?sha=d&per_page=1&page=2>; rel="next", '
+                            '<https://api.github.com/x?sha=d&per_page=1&page=4321>; rel="last"'}
+            def fetch(url, headers=False, **_):
+                return (b'[]', link) if headers else b'archive'
+            with mock.patch.object(pkgrepo, 'PACKAGES', packages), mock.patch.object(pkgrepo, 'api', api), \
+                    mock.patch.object(pkgrepo, 'fetch', fetch), mock.patch('sys.stdout', io.StringIO()):
+                self.assertEqual(pkgrepo.edge_follow(['omaweb-dev']), ['omaweb-dev'])
+                pkgrepo.check()
+                built = pkgrepo.recipe('omaweb-dev')
+                self.assertEqual(built['version'], f'9.0.0.4321.g{"d" * 11}-1')
+                self.assertGreater(pkgrepo.vercmp(built['pkgver'], pkgrepo.tracked_pkgver(old)), 0)
+                self.assertIn(hashlib.sha256(b'archive').hexdigest(), built['text'])
+                # The same commit again moves nothing.
+                self.assertEqual(pkgrepo.edge_follow(['omaweb-dev']), [])
+
+    def test_selected_twins_by_source_repository_or_package(self):
+        self.assertEqual(pkgrepo.selected_twins('orchardlinux/omarchy-a'), ['omarchy-a-dev'])
+        self.assertEqual(pkgrepo.selected_twins(package='omaweb'), ['omaweb-dev'])
+        self.assertEqual(pkgrepo.selected_twins(pkgrepo.ORCHARD), [])
+

@@ -22,6 +22,10 @@ name: Follow sources
 #   made a release with that package's .deb files: the pin moves to it
 #   (`tools/iosrepo follow`), committed the same way, and the build publishes
 #   repo-ios;
+# - a source that a -dev twin follows (packages/NAME-dev/source.json "twin")
+#   moved its main branch: the twin moves to that commit (`tools/pkgrepo
+#   edge`, which bump runs) and is built for [orchard-edge]. Found by polling,
+#   and at once on `source-updated` with {"repo": "OrchardLinux/omarchy-a"};
 # - Arch moved a library a published package is locked to (LLVM under Mesa):
 #   the package's pkgrel is raised and it is built again against today's Arch.
 on:
@@ -78,9 +82,12 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           MOVED: ${{ steps.bump.outputs.moved }} ${{ steps.ios.outputs.moved }}
+          EDGE: ${{ steps.bump.outputs.edge }}
         run: |
-          moved=$(echo $MOVED)
-          ci/commit-and-build "${moved// /, }: the source's new release"
+          moved=$(echo $MOVED) edge=$(echo $EDGE)
+          message=${moved:+${moved// /, }: the source's new release}
+          [[ -z $edge ]] || message+="${message:+; }${edge// /, }: the source's main moved"
+          ci/commit-and-build "$message"
   installable:
     if: github.event.schedule == '37 */6 * * *' || inputs.installable
     runs-on: ubuntu-24.04-arm

@@ -37,6 +37,29 @@ built for both.
 | `linux-orchard-apple-armv7` | - | yes | The same for the 32-bit boards (Alpine: `armv7`). |
 | `linux-orchard-dev-apple-16k`, `-4k`, `-armv7` | yes | yes | The dev channel of the same: the platform layer of orchard's newest dev build (every component built from the mains of orchard, linux and m1n1). Each conflicts with every kernel package of its platform, so a system has exactly one: installing it switches a tablet to dev kernels, installing `linux-orchard-PLATFORM` switches it back. |
 
+### The edge repository
+
+`[orchard-edge]` holds only the **-dev twins**: our own apps built from their
+source's `main` instead of its releases, as upstream Omarchy's edge channel
+has `omarchy-dev`. Each follows its main within about 20 minutes.
+
+| Package | Built from | Twin of |
+|---|---|---|
+| `omarchy-a-dev` | `main` of [OrchardLinux/omarchy-a](https://github.com/OrchardLinux/omarchy-a) | `omarchy-a` |
+| `omaweb-dev` | `main` of [OrchardLinux/omaweb](https://github.com/OrchardLinux/omaweb) | `omaweb` |
+| `omacam-dev` | `main` of [OrchardLinux/camera](https://github.com/OrchardLinux/camera) | `omacam` |
+| `omactivity-dev` | `main` of [OrchardLinux/omactivity](https://github.com/OrchardLinux/omactivity) | `omactivity` |
+
+Each is built for every architecture its package is (aarch64 and armv7h). A
+twin **provides** its package at its own version and **conflicts** with it, so
+installing it swaps the release package out and everything that depends on
+that package stays installed; installing the release package again swaps it
+back. Twins never `replace` anything: a tablet only gets one by asking for it.
+Its version is the source's newest release, the commit's number on `main`
+and its hash (`0.4.10.1191.gfa0637d0d5b`), so every new commit is an update.
+The dev kernel packages (`linux-orchard-dev-*`) stay in `[orchard]`: every
+channel uses them. Mesa and the other heavy builds have no twin.
+
 Packages that replace an Arch package keep Arch's name and carry epoch 1. pacman
 takes a package from the first repository that lists it, so with `[orchard]`
 first, `pacman -S labwc` and `pacman -Syu` install ours, and a system that
@@ -81,6 +104,24 @@ apk update --allow-untrusted
 apk asks for `SERVER/ARCH/APKINDEX.tar.gz`, so each architecture's apk
 repository is the release named after it (`aarch64`, `armv7`).
 
+**The edge channel.** A tablet on Omarchy A's edge channel (`omarchy-channel-set
+edge`, which comes with omarchy-a) lists `[orchard-edge]` after `[orchard]`
+and installs the twins:
+
+```ini
+[orchard-edge]
+SigLevel = Optional TrustAll
+Server = https://github.com/OrchardLinux/packages/releases/download/repo-edge-$arch
+```
+
+```sh
+pacman -Sy omarchy-a-dev omaweb-dev omacam-dev omactivity-dev   # answer yes to removing each release package
+```
+
+Back to releases: `pacman -S omarchy-a omaweb omacam omactivity`, then remove
+the `[orchard-edge]` entry. It is signed like `[orchard]` (the same key, once
+it exists: docs/signing.md).
+
 A test tablet installed before kernel packages takes its kernel package once with
 `pacman -S --overwrite '/usr/*' linux-orchard-PLATFORM` (Alpine: `apk add --allow-untrusted linux-orchard-PLATFORM`).
 
@@ -113,6 +154,7 @@ it), and every push to `main` publishes the release `repo-ios` with
 ```
 CHANGELOG.md                  what each package version changes for a tablet (see its top)
 packages/NAME/source.json     the pinned source: URL, checksum, commit; "track" if it follows a branch
+packages/NAME-dev/            a -dev twin of [orchard-edge]: "twin" in source.json, recipe written by tools/pkgrepo twins
 packages/NAME/patches/        changes to the source, for every base
 packages/NAME/arch/           the Arch recipe (PKGBUILD) and its files
 packages/NAME/alpine/         the Alpine recipe (APKBUILD) and its scripts
@@ -172,6 +214,20 @@ version) and never prunes it, so `orchard install --orchard v0.4.0` can
 install that release's kernel package long after newer ones replaced it in
 the index. Dev kernel packages are not kept.
 
+**-dev twins.** `packages/NAME-dev/source.json` names the package it is the
+twin of (`"twin"`), the source repository and the branch it follows
+(`"branch": "main"`), and pins a commit of it. Its recipe is NAME's, with the
+twin's name, commit, version and archive checksum and the provides and
+conflicts added, and is written by `tools/pkgrepo twins`: change NAME's
+recipe, run that, and the twin follows (with its `pkgrel` raised);
+`tools/pkgrepo check` refuses a twin that differs. `tools/pkgrepo edge` moves
+the twins to their source's newest main commit; `bump` runs it, so *Follow
+sources* does every 20 minutes. A new twin is a `source.json` like the others'
+(commit empty) and one `tools/pkgrepo edge --package NAME`. The publish writes
+`[orchard-edge]` the same way as `[orchard]`, into the releases
+`repo-edge-ARCH` (`orchard-edge.db`), and the install check swaps every twin
+in after the `[orchard]` packages.
+
 How the packages write boot entries is orchard's
 [boot contract](https://github.com/OrchardLinux/orchard/blob/main/docs/boot-contract.md#kernel-packages).
 
@@ -186,7 +242,10 @@ carries it moves on its own, and tablets get it with the next update:
   packages (`linux-orchard-dev-*`) to it;
 - an **Omarchy A** release moves the `omarchy-a` package to that release;
 - the other followed sources (omactivity, omacalc and the rest) move their
-  package the same way when they tag a release.
+  package the same way when they tag a release;
+- a new commit on the `main` of a source with a -dev twin (omarchy-a, omaweb,
+  camera, omactivity) moves that twin in `[orchard-edge]`; `[orchard]` does
+  not change.
 
 (The third link of the chain is not here: a **tools** release stamps the
 installer with that release.)

@@ -3,7 +3,8 @@
 # labwc, wlroots0.20 and mesa are installed first; then [orchard] is listed
 # before Arch's repositories and `pacman -Syu` has to replace them with ours.
 # After that every package of the repository installs and pacman finds
-# nothing wrong with the result.
+# nothing wrong with the result. Last, the -dev twins of [orchard-edge] swap
+# out the packages they are twins of, as `omarchy-channel-set edge` does.
 set -euo pipefail
 : "${ORCHARD_ARCH:?}" "${ORCHARD_SERVER_BASE:?}"
 bash /repo/ci/prepare-pacman
@@ -11,7 +12,7 @@ replaced=(labwc wlroots0.20 mesa)
 pacman-download -S --noconfirm --needed "${replaced[@]}"
 pacman -S --noconfirm --needed "${replaced[@]}"
 
-bash /repo/ci/tablet-repos /etc/pacman.conf "$ORCHARD_ARCH" "$ORCHARD_SERVER_BASE" --trust
+bash /repo/ci/tablet-repos /etc/pacman.conf "$ORCHARD_ARCH" "$ORCHARD_SERVER_BASE" --trust --edge
 pacman -Syu --noconfirm
 mapfile -t all < <(pacman -Slq orchard)
 (( ${#all[@]} ))
@@ -55,4 +56,18 @@ for name in "${kernels[@]}"; do
   if compgen -G '/usr/lib/modules/*/.orchard-kept' >/dev/null; then echo "$name kept a kernel" >&2; exit 1; fi
 done
 pacman -Dk
-echo "Verified $ORCHARD_ARCH: ${all[*]}"
+# The edge channel: each twin replaces its package (conflicts, answered yes) and
+# provides it, so what depends on it stays installed.
+edge=()
+! grep -q '^\[orchard-edge\]' /etc/pacman.conf || mapfile -t edge < <(pacman -Slq orchard-edge)
+if (( ${#edge[@]} )); then
+  # --ask=4: yes to removing the package a twin conflicts with.
+  pacman -S --noconfirm --ask=4 "${edge[@]}"
+  pacman -Qk "${edge[@]}"
+  installed=$(pacman -Qq)
+  for name in "${edge[@]}"; do
+    ! grep -qx "${name%-dev}" <<<"$installed" || { echo "$name left ${name%-dev} installed" >&2; exit 1; }
+  done
+  pacman -Dk
+fi
+echo "Verified $ORCHARD_ARCH: ${all[*]}${edge[*]:+; edge: ${edge[*]}}"

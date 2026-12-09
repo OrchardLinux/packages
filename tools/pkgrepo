@@ -20,6 +20,11 @@
                                       never back to an older one
   pkgrepo orchard-dev [TAG]           the dev kernel packages to orchard's newest dev build (or TAG),
                                       where its platform layer changed
+  pkgrepo edge [--repository R] [--package NAME]
+                                      move the -dev twins to their source's newest main commit
+  pkgrepo twins                       write each -dev twin's recipe again from its package's recipe
+  pkgrepo members [--base B] [--repository R]
+                                      the packages a published repository holds, one per line
 
 Standard library only. Recipes are per base: packages/NAME/arch/PKGBUILD
 (Arch Linux ARM, pacman) and packages/NAME/alpine/APKBUILD (Alpine, apk). They
@@ -33,8 +38,21 @@ for orchard's newest release. The dev kernel packages (linux-orchard-dev-PLATFOR
 source.json "dev") repack the layer of orchard's newest dev build, a pre-release
 dev-YYYYMMDD.HHMM whose stamp is their pkgver; `orchard-dev` is their bump, and
 `bump` runs it too. A dev build whose layer is the pinned one moves nothing, so
-a package is built again only when its kernel, initrd or defaults changed. pkgrepo only edits recipes: makepkg and abuild
-build them without it.
+a package is built again only when its kernel, initrd or defaults changed.
+
+Two pacman repositories are published: [orchard], which holds every package
+above, and [orchard-edge], which holds only the -dev twins (source.json
+"twin"): NAME-dev is NAME built from its source's main branch, as upstream
+Omarchy's omarchy-dev is omarchy built from main. A twin's recipe is NAME's
+recipe with the twin's name, commit, version and checksum, written by
+`twins` (check refuses one that differs); it provides NAME at its version and
+conflicts with NAME, so installing it swaps NAME out and what depends on NAME
+stays satisfied. No replaces: nothing moves to a twin by itself. `edge` moves a
+twin to its source's newest main commit; `bump` runs it too. Its version is
+LASTRELEASE.COUNT.gSHA (tracked_pkgver): the source's newest release, the
+commit's number on main and its hash.
+
+pkgrepo only edits recipes: makepkg and abuild build them without it.
 """
 import argparse
 import gzip
@@ -62,26 +80,43 @@ CCACHE = {'mesa'}
 TIMEOUT = 90
 TIMEOUTS = {}
 ORCHARD = 'OrchardLinux/orchard'
+# The published pacman repositories: every package is [orchard]'s, the -dev twins [orchard-edge]'s.
+EDGE = 'orchard-edge'
+REPOSITORIES = ('orchard', EDGE)
 
 
-def tag(arch, base='arch'):
-    """The release that holds one repository. apk asks for SERVER/ARCH/APKINDEX.tar.gz, so an
-    apk repository is the release named after its architecture, below .../releases/download."""
-    return f'repo-{arch}' if base == 'arch' else arch
+def tag(arch, base='arch', repository='orchard'):
+    """The release that holds one repository: repo-ARCH, [orchard-edge]'s repo-edge-ARCH. apk asks for
+    SERVER/ARCH/APKINDEX.tar.gz, so an apk repository is the release named after its architecture,
+    below .../releases/download."""
+    if base != 'arch':
+        return arch
+    return f'repo-{arch}' if repository == 'orchard' else f'repo-edge-{arch}'
 
 
-def server(arch, base='arch'):
-    return f'https://github.com/{REPOSITORY}/releases/download/{tag(arch, base)}'
+def server(arch, base='arch', repository='orchard'):
+    return f'https://github.com/{REPOSITORY}/releases/download/{tag(arch, base, repository)}'
 
 
 def fail(message):
     sys.exit('pkgrepo: ' + message)
 
 
-def names(base=None):
-    """Packages with a recipe for BASE (any base by default)."""
+def names(base=None, repository=None):
+    """Packages with a recipe for BASE (any base by default), in REPOSITORY (any by default)."""
     recipes = [BASES[base]['recipe']] if base else [row['recipe'] for row in BASES.values()]
-    return sorted({p.parents[1].name for pattern in recipes for p in PACKAGES.glob('*/' + pattern)})
+    found = sorted({p.parents[1].name for pattern in recipes for p in PACKAGES.glob('*/' + pattern)})
+    return [name for name in found if repository is None or repository_of(name) == repository]
+
+
+def repository_of(name):
+    """The pacman repository that publishes NAME: [orchard-edge] for a -dev twin, else [orchard]."""
+    return EDGE if 'twin' in pin(name) else 'orchard'
+
+
+def twins():
+    """The -dev twins: by their pin, so that a new one gets its recipe from `edge`."""
+    return sorted(path.parent.name for path in PACKAGES.glob('*/source.json') if 'twin' in pin(path.parent.name))
 
 
 def bases(name):
@@ -161,6 +196,11 @@ def check(_args=None):
                 fail(f'{name}: the {base} recipe is not orchard\'s {source["dev"]} at pkgver {source["pkgver"]}')
             if not built['arch']:
                 fail(f'{name}: the {base} recipe builds for none of {", ".join(BASES[base]["arches"])}')
+        if 'twin' in source:
+            if bases(name) != ['arch']:
+                fail(f'{name}: a -dev twin is an Arch recipe only')
+            if twin_files(name, recipe(name)['pkgrel']) != current_twin_files(name):
+                fail(f'{name}: its recipe is not {source["twin"]}\'s with the twin\'s pin; run tools/pkgrepo twins')
     print('Recipes agree with their pins:', ', '.join(names()))
 
 
@@ -198,13 +238,14 @@ def entries(data, base='arch'):
     return found
 
 
-INDEX = {'arch': 'orchard.db', 'alpine': 'APKINDEX.tar.gz'}
+def index_name(base='arch', repository='orchard'):
+    return f'{repository}.db' if base == 'arch' else 'APKINDEX.tar.gz'
 
 
-def published(arch, base='arch'):
-    """The published index of one base and architecture: {package name: version}."""
+def published(arch, base='arch', repository='orchard'):
+    """The published index of one base, architecture and repository: {package name: version}."""
     try:
-        data = fetch(server(arch, base) + '/' + INDEX[base])
+        data = fetch(server(arch, base, repository) + '/' + index_name(base, repository))
     except HTTPError as error:
         if error.code == 404:
             return {}
@@ -212,10 +253,10 @@ def published(arch, base='arch'):
     return {name: version for name, (version, _) in entries(data, base).items()}
 
 
-def state(arch, base='arch'):
+def state(arch, base='arch', repository='orchard'):
     """What the publish job recorded: {package name: {version, recipe}}."""
     try:
-        return json.loads(fetch(server(arch, base) + '/built.json'))
+        return json.loads(fetch(server(arch, base, repository) + '/built.json'))
     except HTTPError as error:
         if error.code == 404:
             return {}
@@ -226,15 +267,16 @@ def plan(args):
     check()
     builds, changed, drops = [], [], []
     for base, row in BASES.items():
-        for arch in row['arches']:
-            wanted = [name for name in names(base) if not args.package or name == args.package]
+        for arch, repository in ((arch, repository) for arch in row['arches'] for repository in REPOSITORIES):
+            members = names(base, repository)
+            wanted = [name for name in members if not args.package or name == args.package]
             wanted = [name for name in wanted if arch in recipe(name, base)['arch'] and not waiting(name)]
             if not wanted:
                 continue
-            index, recorded = published(arch, base), state(arch, base)
+            index, recorded = published(arch, base, repository), state(arch, base, repository)
+            where = f'{base}/{arch}' + ('' if repository == 'orchard' else f' {repository}')
             for name in wanted:
                 built = recipe(name, base)
-                where = f'{base}/{arch}'
                 if index.get(name) != built['version']:
                     builds.append({'package': name, 'base': base, 'arch': arch, 'version': built['version'],
                                    'ccache': name in CCACHE, 'timeout': TIMEOUTS.get(name, TIMEOUT)})
@@ -245,7 +287,7 @@ def plan(args):
                 else:
                     print(f'current {where:15} {name} {built["version"]}', file=sys.stderr)
             if not args.package:
-                for name in sorted(set(index) - set(names(base))):
+                for name in sorted(set(index) - set(members)):
                     drops.append({'package': name, 'base': base, 'arch': arch})
                     print(f'drop    {where:15} {name} {index[name]} (no recipe any more)', file=sys.stderr)
     if changed:
@@ -276,7 +318,7 @@ def relations(name, arch, base='arch'):
     def words(keys):
         found = set()
         for key in keys:
-            for body in re.findall(rf'^{key}=\((.*?)\)', text, re.M | re.S):
+            for body in re.findall(rf'^{key}\+?=\((.*?)\)', text, re.M | re.S):
                 body = re.sub(r'#[^\n]*', '', body)
                 for quoted in re.findall(r"""'([^']*)'|"([^"]*)"|([^\s'"]+)""", body):
                     word = re.split(r'[<>=:]', next(part for part in quoted if part), maxsplit=1)[0]
@@ -307,10 +349,12 @@ def local(args):
             fail('the recipes need each other: ' + ', '.join(sorted(set(args.names) - placed)))
         order += ready
         placed.update(ready)
-    index, recorded = published(args.arch), state(args.arch)
+    indexes = {repository: (published(args.arch, 'arch', repository), state(args.arch, 'arch', repository))
+               for repository in {repository_of(name) for name in order}}
     rows = []
     for name in order:
         built, digest = recipe(name), recipe_digest(name)
+        index, recorded = indexes[repository_of(name)]
         # As plan decides for CI: the published version, and (when recorded) the same recipe.
         current = index.get(name) == built['version'] and recorded.get(name, {}).get('recipe') in (None, digest)
         rows.append({'name': name, 'version': built['version'], 'recipe': digest, 'published': index.get(name),
@@ -348,7 +392,7 @@ def record(args):
                 entry = {key: recorded[name][key] for key in ('file', 'bytes', 'sha256')}
                 kept.setdefault(name, {})[built['version']] = entry
                 kernels.write_text(json.dumps(kept, indent=2, sort_keys=True) + '\n')
-    for name in set(recorded) - set(names(args.base)):
+    for name in set(recorded) - set(names(args.base, args.repository)):
         del recorded[name]
     path.write_text(json.dumps(recorded, indent=2, sort_keys=True) + '\n')
 
@@ -467,11 +511,13 @@ def bump(args):
     dev = [name for name in names() if 'dev' in pin(name) and (not args.package or name == args.package)]
     if dev and (not args.repository or args.repository.lower() == ORCHARD.lower()):
         moved += orchard_dev_follow(dev, args.tag if args.tag and DEV_TAG.fullmatch(args.tag) else None)
+    # The -dev twins follow their source's main; a release that moved NAME leaves its twin's recipe as it was.
+    edged = edge_follow(selected_twins(args.repository, args.package))
     check()
     output = os.environ.get('GITHUB_OUTPUT')
     if output:
         with open(output, 'a') as stream:
-            stream.write('moved=' + ' '.join(moved) + '\n')
+            stream.write('moved=' + ' '.join(moved) + '\n' + 'edge=' + ' '.join(edged) + '\n')
 
 
 def rebuild(args):
@@ -479,7 +525,8 @@ def rebuild(args):
         for base in bases(name):
             built = recipe(name, base)
             if args.published_only and not any(
-                    published(arch, base).get(name) == built['version'] for arch in built['arch']):
+                    published(arch, base, repository_of(name)).get(name) == built['version']
+                    for arch in built['arch']):
                 fail(f'{name} {built["version"]} ({base}) is not published: an earlier rebuild is still '
                      'building or failed')
             parts = built['pkgrel'].split('.')
@@ -510,8 +557,13 @@ def dropped(args):
     """The packages an index names that have no recipe for its base any more: publish removes them."""
     index = Path(args.index)
     if index.is_file():
-        for name in sorted(set(entries(index.read_bytes(), args.base)) - set(names(args.base))):
+        for name in sorted(set(entries(index.read_bytes(), args.base)) - set(names(args.base, args.repository))):
             print(name)
+
+
+def members(args):
+    for name in names(args.base, args.repository):
+        print(name)
 
 
 def files(args):
@@ -672,6 +724,120 @@ def orchard_release(args):
     check()
 
 
+def selected_twins(repository=None, package=None):
+    return [name for name in twins()
+            if (not package or package in (name, pin(name)['twin']))
+            and (not repository or pin(name)['repository'].lower() == repository.lower())]
+
+
+TWIN_HEADER = """# Written by tools/pkgrepo twins from ../../{release}/arch/PKGBUILD: change
+# that recipe, not this one. {name} is {release} built from the main branch of
+# {repository} ([orchard-edge]): it provides {release} at its version and
+# conflicts with it, so installing it swaps {release} out, and installing
+# {release} again swaps it back. tools/pkgrepo edge moves the commit.
+
+"""
+
+
+def twin_files(name, pkgrel):
+    """NAME's arch/ files as its package's recipe and the twin's pin make them: {file name: text}."""
+    source = pin(name)
+    release = source['twin']
+    directory = PACKAGES / release / 'arch'
+    text = recipe(release)['text']
+    released = pin(release)
+    for pattern, value in ((r'^pkgname=.*$', 'pkgname=' + name), (r'^_commit=.*$', '_commit=' + source['commit']),
+                           (r'^pkgver=.*$', 'pkgver=' + tracked_pkgver(source)), (r'^pkgrel=.*$', 'pkgrel=' + pkgrel)):
+        text, count = re.subn(pattern, value, text, flags=re.M)
+        if count != 1:
+            fail(f'{release}: the recipe has no single line for {pattern}, which its twin {name} needs')
+    if text.count(released['sha256']) != 1:
+        fail(f'{release}: the recipe does not name its archive checksum once, which its twin {name} needs')
+    text = text.replace(released['sha256'], source['sha256'])
+    text = TWIN_HEADER.format(name=name, release=release, repository=source['repository']) + text
+    # After the recipe's own lists, so that they add to them.
+    text = text.rstrip('\n') + f'\n\n# The twin of {release}.\nprovides+=("{release}=${{pkgver}}")\nconflicts+=({release})\n'
+    files = {path.name: path.read_text() for path in directory.iterdir() if path.is_file() and path.name != 'PKGBUILD'}
+    files['PKGBUILD'] = text
+    return files
+
+
+def current_twin_files(name):
+    directory = PACKAGES / name / 'arch'
+    return {path.name: path.read_text() for path in directory.iterdir() if path.is_file()} if directory.is_dir() else {}
+
+
+def write_twin(name, moved=False):
+    """Write NAME's recipe again: pkgrel 1 at a new commit, else one more when its package's recipe changed."""
+    old = current_twin_files(name)
+    pkgrel = '1' if moved or not old else recipe(name)['pkgrel']
+    files = twin_files(name, pkgrel)
+    if old and not moved and files != old:
+        parts = pkgrel.split('.')
+        parts[-1] = str(int(parts[-1]) + 1)
+        files = twin_files(name, '.'.join(parts))
+    if files == old:
+        return False
+    directory = PACKAGES / name / 'arch'
+    directory.mkdir(parents=True, exist_ok=True)
+    for stale in set(old) - set(files):
+        (directory / stale).unlink()
+    for filename, text in files.items():
+        (directory / filename).write_text(text)
+    return True
+
+
+def commit_count(repository, commit):
+    """The number of COMMIT on its branch: the commits it contains, read from the API's last page."""
+    _, headers = fetch(f'https://api.github.com/repos/{repository}/commits?sha={commit}&per_page=1', headers=True)
+    found = re.search(r'[?&]page=([0-9]+)>; rel="last"', headers.get('Link') or '')
+    return int(found.group(1)) if found else 1
+
+
+def edge_follow(names_):
+    """Move the twins NAMES to their source's newest main commit: the moved names."""
+    moved = []
+    for name in names_:
+        source = pin(name)
+        repository, branch = source['repository'], source.get('branch', 'main')
+        commit = api(f'repos/{repository}/commits/{branch}')['sha']
+        if commit == source['commit']:
+            print(f'{name}: {repository} {branch} is still {commit[:11]}')
+            continue
+        version = source['version']
+        try:
+            newest = api(f'repos/{repository}/releases/latest')['tag_name']
+            if re.fullmatch(r'v?[0-9]+(\.[0-9]+)*', newest) and vercmp(release_pkgver(newest), version) > 0:
+                version = release_pkgver(newest)
+        except HTTPError as error:
+            if error.code != 404:
+                raise
+        url = f'https://github.com/{repository}/archive/{commit}.tar.gz'
+        updated = dict(source, version=version, revision=commit_count(repository, commit), commit=commit, url=url,
+                       sha256=hashlib.sha256(fetch(url)).hexdigest())
+        if vercmp(tracked_pkgver(updated), tracked_pkgver(source)) <= 0:
+            fail(f'{name}: {tracked_pkgver(updated)} would not be newer than {tracked_pkgver(source)}')
+        (PACKAGES / name / 'source.json').write_text(json.dumps(updated, indent=2) + '\n')
+        write_twin(name, moved=True)
+        print(f'{name}: {repository} {branch} {source["commit"][:11]} -> {commit[:11]} ({tracked_pkgver(updated)})')
+        moved.append(name)
+    return moved
+
+
+def edge(args):
+    """The -dev twins to their source's newest main commit."""
+    edge_follow(selected_twins(args.repository, args.package))
+    check()
+
+
+def twins_command(_args):
+    """Every -dev twin's recipe again from its package's recipe (after that recipe changed)."""
+    for name in twins():
+        if write_twin(name):
+            print(f'{name}: recipe written again, version {recipe(name)["version"]}')
+    check()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -685,6 +851,7 @@ def main():
     sub.set_defaults(run=local)
     sub = commands.add_parser('record')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
+    sub.add_argument('--repository', choices=REPOSITORIES, default='orchard')
     sub.add_argument('--files', help='the directory holding the built package files: record each one\'s file, size and SHA-256')
     sub.add_argument('--kernels', help='kernels.json: every release kernel package ever published, kept for good')
     sub.add_argument('state')
@@ -708,8 +875,18 @@ def main():
     sub.set_defaults(run=prune)
     sub = commands.add_parser('dropped')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
+    sub.add_argument('--repository', choices=REPOSITORIES, default='orchard')
     sub.add_argument('index')
     sub.set_defaults(run=dropped)
+    sub = commands.add_parser('members')
+    sub.add_argument('--base', choices=sorted(BASES), default='arch')
+    sub.add_argument('--repository', choices=REPOSITORIES, default='orchard')
+    sub.set_defaults(run=members)
+    sub = commands.add_parser('edge')
+    sub.add_argument('--repository')
+    sub.add_argument('--package')
+    sub.set_defaults(run=edge)
+    commands.add_parser('twins').set_defaults(run=twins_command)
     sub = commands.add_parser('files')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
     sub.add_argument('index')

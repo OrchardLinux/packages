@@ -1,0 +1,10 @@
+{
+  "twin": "omarchy-a",
+  "repository": "OrchardLinux/omarchy-a",
+  "branch": "main",
+  "version": "0.4.10",
+  "revision": 1191,
+  "commit": "fa0637d0d5b32590eef4f4c6dcee50cd3078d54a",
+  "url": "https://github.com/OrchardLinux/omarchy-a/archive/fa0637d0d5b32590eef4f4c6dcee50cd3078d54a.tar.gz",
+  "sha256": "e03e7f2b737aea3aec54c18a9053d3bde042605c57318636391bba5fcda17253"
+}

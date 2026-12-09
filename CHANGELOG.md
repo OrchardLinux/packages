@@ -12,6 +12,15 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omarchy-a-dev, omaweb-dev, omacam-dev, omactivity-dev (new, [orchard-edge])
+
+- An edge channel, as upstream Omarchy has: the new pacman repository
+  `[orchard-edge]` carries Omarchy A, Omaweb, Camera and Activity built from
+  the newest commit on their main branch, updated within about 20 minutes of
+  each commit. Installing one swaps the released app out; installing the
+  released app again swaps it back. Tablets that do not add the repository
+  see no change.
+
 ### wgpu-native 27.0.4.1-2
 
 - New on 64-bit tablets: the Vulkan WebGPU library that Omaweb's WebKit uses

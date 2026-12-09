@@ -1,0 +1,10 @@
+{
+  "twin": "omactivity",
+  "repository": "OrchardLinux/omactivity",
+  "branch": "main",
+  "version": "0.1.1",
+  "revision": 9,
+  "commit": "ee1093f4e5a8d2a650508a534d904f3d855ff0b6",
+  "url": "https://github.com/OrchardLinux/omactivity/archive/ee1093f4e5a8d2a650508a534d904f3d855ff0b6.tar.gz",
+  "sha256": "97c23e422b4cda81a2c522618135d76babd28abede688d05426e42e8a09aff5f"
+}
