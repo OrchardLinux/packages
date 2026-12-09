@@ -687,7 +687,7 @@ new file mode 100644
 index 0000000..01c36e9
 --- /dev/null
 +++ b/Source/WebCore/html/canvas/GPUCanvasContextGBM.cpp
-@@ -0,0 +1,190 @@
+@@ -0,0 +1,187 @@
 +/*
 + * Copyright (C) 2026 Berkay Kösebay.
 + * SPDX-License-Identifier: BSD-2-Clause
@@ -774,11 +774,8 @@ index 0000000..01c36e9
 +    }
 +    configuration.toneMapping.mode = GPUCanvasToneMappingMode::Standard;
 +    auto size = canvasBase().size();
-+    unsigned count = 1;
-+    if (htmlCanvas()) {
-+        auto* override = getenv("WEBKIT_WEBGPU_SWAPCHAIN_BUFFERS");
-+        count = override && !strcmp(override, "3") ? 3 : 2;
-+    }
++    // Double-buffered on screen; an offscreen canvas needs one buffer.
++    unsigned count = htmlCanvas() ? 2 : 1;
 +    // Configure and allocate on the same IPC stream so the allocator has the
 +    // requested usage, alternate view formats and alpha mode.
 +    if (!size.isEmpty()) {
