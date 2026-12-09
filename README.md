@@ -179,7 +179,7 @@ is already published is refused with that advice rather than published
 silently.
 
 **Releases only.** A package publishes when its source tags a release, never
-for a push to the source or a nightly. A package with `"track"` in its
+for a push to the source or a dev build. A package with `"track"` in its
 `source.json` follows the releases of its source repository (`"track"` names the
 branch its first pin was taken from). Still pinned to a commit until their
 first release: Mesa (OrchardLinux/mesa has no release) and folio-touch
@@ -253,7 +253,7 @@ just the packages whose version is new. Its scheduled run finds the release:
 every 20 minutes it compares each source's latest release with the pin,
 orchard's included, and moves what is behind. No source repository starts it,
 so no cross-repository token is needed. A pin never moves back: a tag older
-than the pin, a nightly or a pre-release is ignored. A maintainer who does not
+than the pin, a dev build or a pre-release is ignored. A maintainer who does not
 want to wait can announce a release by hand:
 
 ```sh

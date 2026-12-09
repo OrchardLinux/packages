@@ -642,7 +642,7 @@ DEV_TAG = re.compile(r'dev-([0-9]{8}[.][0-9]{4})')
 def orchard_dev_follow(kernels, tag=None):
     """Move the dev KERNELS to orchard's newest dev build (or TAG) where its layer changed: the moved names.
 
-    orchard's `nightly` release names the newest dev build (latest.json). Each package
+    orchard's `dev` release names the newest dev build (latest.json). Each package
     repacks its platform's layer of that build unchanged; the sha256 comes from the
     build's SHA256SUMS and is checked against the download, which gives apk's sha512.
     A layer equal to the pinned one moves nothing, and never to an older build.
@@ -650,7 +650,7 @@ def orchard_dev_follow(kernels, tag=None):
     base_url = f'https://github.com/{ORCHARD}/releases/download'
     if tag is None:
         try:
-            tag = json.loads(fetch(f'{base_url}/nightly/latest.json', binary=False)).get('name', '')
+            tag = json.loads(fetch(f'{base_url}/dev/latest.json', binary=False)).get('name', '')
         except HTTPError as error:
             if error.code != 404:
                 raise
