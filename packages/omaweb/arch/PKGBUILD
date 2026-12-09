@@ -7,7 +7,7 @@
 pkgname=omaweb
 _commit=280b82ca95c53a8f03c3bfb89b96c01ced131ec8
 pkgver=0.1.1
-pkgrel=1
+pkgrel=2
 pkgdesc="Very light touch browser for Omarchy A's low-spec devices (Qt Quick, WPE WebKit)"
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omaweb'
