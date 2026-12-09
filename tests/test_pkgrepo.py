@@ -376,9 +376,9 @@ class Orchard(unittest.TestCase):
         self.assertEqual(set(self.pinned().values()), {'9.1.0'})
 
     def test_a_prerelease_or_another_repositorys_release_moves_nothing(self):
-        with self.releases('nightly', prerelease=True), self.release('9.1.0'):
+        with self.releases('dev', prerelease=True), self.release('9.1.0'):
             before = self.pinned()
-            self.assertEqual(self.bump(repository='OrchardLinux/orchard', tag='nightly'), 'moved=\n')
+            self.assertEqual(self.bump(repository='OrchardLinux/orchard', tag='dev'), 'moved=\n')
             self.assertEqual(self.bump(repository='OrchardLinux/omarchy-a', tag='v9.9.9'), 'moved=\n')
         self.assertEqual(self.pinned(), before)
         self.assertEqual(self.fetched, [])
@@ -493,7 +493,7 @@ class OrchardDev(unittest.TestCase):
         self.fetched = []
 
     def build(self, tag, layers=None, newest=None):
-        """orchard's dev build TAG, as fetch serves it; nightly/latest.json names NEWEST (TAG)."""
+        """orchard's dev build TAG, as fetch serves it; dev/latest.json names NEWEST (TAG)."""
         layers = layers or {f'platform-{p}.tar.gz': f'dev layer {p}'.encode()
                             for p in ('apple-16k', 'apple-4k', 'apple-armv7')}
         sums = ''.join(f'{hashlib.sha256(data).hexdigest()}  ./{name}\n' for name, data in layers.items()).encode()
@@ -502,7 +502,7 @@ class OrchardDev(unittest.TestCase):
 
         def fetch(url, binary=True, **_):
             self.fetched.append(url)
-            if url == releases + 'nightly/latest.json':
+            if url == releases + 'dev/latest.json':
                 data = pointer
             elif url == f'{releases}{tag}/SHA256SUMS':
                 data = sums
