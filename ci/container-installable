@@ -13,12 +13,14 @@ for arch in aarch64 armv7h; do
   root=$(mktemp -d)
   mkdir -p "$root/var/lib/pacman" "$root/cache"
   sed "s/^#\?Architecture *=.*/Architecture = $arch/" /etc/pacman.conf > "$root/pacman.conf"
-  bash /repo/ci/tablet-repos "$root/pacman.conf" "$arch" "$ORCHARD_SERVER_BASE"
+  bash /repo/ci/tablet-repos "$root/pacman.conf" "$arch" "$ORCHARD_SERVER_BASE" --edge
   pacman=(pacman --config "$root/pacman.conf" --root "$root" --dbpath "$root/var/lib/pacman"
     --cachedir "$root/cache" --noconfirm)
   # A mirror that does not answer is an error of this run, not a broken package.
   "${pacman[@]}" -Sy
-  for name in $("${pacman[@]}" -Slq orchard); do
+  edge=
+  ! grep -q '^\[orchard-edge\]' "$root/pacman.conf" || edge=$("${pacman[@]}" -Slq orchard-edge)
+  for name in $("${pacman[@]}" -Slq orchard) $edge; do
     if "${pacman[@]}" -Sp "$name" > /dev/null 2> "$root/error"; then
       echo "installs  $arch $name"
     else

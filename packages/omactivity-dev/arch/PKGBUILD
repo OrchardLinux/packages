@@ -1,0 +1,47 @@
+# Written by tools/pkgrepo twins from ../../omactivity/arch/PKGBUILD: change
+# that recipe, not this one. omactivity-dev is omactivity built from the main branch of
+# OrchardLinux/omactivity ([orchard-edge]): it provides omactivity at its version and
+# conflicts with it, so installing it swaps omactivity out, and installing
+# omactivity again swaps it back. tools/pkgrepo edge moves the commit.
+
+# Omactivity, the touch-first task manager, from its repository's main branch.
+# The recipe is that repository's (pkgbuild/PKGBUILD), building the pinned
+# commit's archive instead of a checkout. tools/pkgrepo bump writes _commit,
+# pkgver, pkgrel and the archive's checksum when the repository moves (see
+# ../source.json).
+
+pkgname=omactivity-dev
+_commit=ee1093f4e5a8d2a650508a534d904f3d855ff0b6
+pkgver=0.1.1.9.gee1093f4e5a
+pkgrel=1
+pkgdesc="Touch-first task manager for Omarchy"
+arch=('aarch64' 'armv7h')
+url='https://github.com/OrchardLinux/omactivity'
+license=('MIT')
+depends=('qt6-base' 'qt6-declarative' 'wayland')
+checkdepends=('ttf-dejavu')
+optdepends=('sudo: quit and reprioritize processes of root and other users')
+backup=('etc/omactivity/protected.conf')
+source=("omactivity-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('97c23e422b4cda81a2c522618135d76babd28abede688d05426e42e8a09aff5f')
+
+build() {
+    mkdir -p build
+    cd build
+    qmake6 "../omactivity-${_commit}/omactivity.pro"
+    make
+}
+
+check() {
+    # The tests are Qt Quick tests; the build has no display.
+    QT_QPA_PLATFORM=offscreen OMACTIVITY_TEST_BUILD="${srcdir}/tests" sh "omactivity-${_commit}/bin/test"
+}
+
+package() {
+    make -C build INSTALL_ROOT="${pkgdir}" install
+    install -Dm644 "omactivity-${_commit}/LICENSE" "${pkgdir}/usr/share/licenses/omactivity/LICENSE"
+}
+
+# The twin of omactivity.
+provides+=("omactivity=${pkgver}")
+conflicts+=(omactivity)

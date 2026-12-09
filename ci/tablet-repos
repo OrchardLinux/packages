@@ -3,17 +3,31 @@
 # ARM's: [orchard] (this repository, as published), then on 64-bit upstream
 # Omarchy's [omarchy], signed with Omarchy's key (omarchy-pkgs.asc): omarchy-a
 # depends on its Omacalc and keyring. With --trust, this system's keyring
-# trusts that key too.
+# trusts that key too. With --edge, [orchard-edge] (repo-edge-ARCH, the -dev
+# twins) follows [orchard], as on a tablet on the edge channel, once it is
+# published.
 #
-#   tablet-repos PACMAN_CONF ARCH SERVER_BASE [--trust]
+#   tablet-repos PACMAN_CONF ARCH SERVER_BASE [--trust] [--edge]
 #   SERVER_BASE: the releases' download URL; [orchard] is its repo-ARCH
 set -euo pipefail
-conf=$1 arch=$2 base=$3 trust=${4:-}
+conf=$1 arch=$2 base=$3
+shift 3
+trust='' edge=''
+for option in "$@"; do
+  case $option in
+    --trust) trust=--trust ;;
+    --edge) edge=--edge ;;
+    *) echo "tablet-repos: unknown option $option" >&2; exit 2 ;;
+  esac
+done
 # Unsigned for now: see docs/signing.md for the entry once the key exists.
 # The server is listed twice: pacman tries the next Server line when a
 # download fails, and GitHub's release downloads fail now and then for a
 # moment (HTTP 618), which otherwise failed the whole build.
 sed -i "/^\[core\]/i [orchard]\nSigLevel = Optional TrustAll\nServer = $base/repo-$arch\nServer = $base/repo-$arch\n" "$conf"
+if [[ $edge == --edge ]] && curl -fsIL -o /dev/null --retry 3 "$base/repo-edge-$arch/orchard-edge.db"; then
+  sed -i "/^\[core\]/i [orchard-edge]\nSigLevel = Optional TrustAll\nServer = $base/repo-edge-$arch\nServer = $base/repo-edge-$arch\n" "$conf"
+fi
 if [[ $arch == aarch64 ]]; then
   sed -i "/^\[core\]/i [omarchy]\nServer = https://pkgs.omarchy.org/stable/\$arch\n" "$conf"
   if [[ $trust == --trust ]]; then
