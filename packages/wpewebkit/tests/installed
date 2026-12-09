@@ -51,13 +51,16 @@ cat > /tmp/phone.json <<'JSON'
 JSON
 chmod 644 /tmp/phone.json
 
-# The tablet user's processes: name, PID and PSS in kB.
+# The tablet user's processes: name, PID and PSS in kB. Read as that user:
+# root in the container has no ptrace rights over them (no CAP_SYS_PTRACE),
+# and smaps_rollup and maps need those.
+as_tablet() { runuser -u tablet -- "$@"; }
 processes() {
   local pid name pss
   for pid in $(pgrep -u tablet); do
-    [[ -r /proc/$pid/smaps_rollup ]] || continue
     name=$(tr '\0' '\n' < "/proc/$pid/cmdline" | head -1) || continue
-    pss=$(awk '/^Pss:/ { print $2 }' "/proc/$pid/smaps_rollup") || continue
+    [[ -n $name ]] || continue
+    pss=$(as_tablet awk '/^Pss:/ { print $2 }' "/proc/$pid/smaps_rollup" 2>/dev/null) || continue
     printf '%s %s %s\n' "${name##*/}" "$pid" "${pss:-0}"
   done
 }
@@ -84,13 +87,17 @@ run() {
   awk '{ sum += $3 } END { printf "   total PSS: %d kB\n", sum }' <<<"$table"
   local web
   web=$(pgrep -u tablet -f WPEWebProcess | head -1 || true)
-  if [[ -n $web ]] && grep -q 'libgstvpx' "/proc/$web/maps" 2>/dev/null; then
+  if [[ -n $web ]] && as_tablet grep -q 'libgstvpx' "/proc/$web/maps" 2>/dev/null; then
     echo "   the web process has GStreamer's VP8 decoder loaded"
   fi
   echo "   WPEGPUProcess ran during this run: $gpu"
   [[ $gpu == no ]] || gpu_seen+=("$label")
   pkill -u tablet 2>/dev/null || true
   wait "$launcher" 2>/dev/null || true
+  if [[ -z $table ]]; then
+    echo "$label: no process memory could be read" >&2
+    return 1
+  fi
   if [[ -z $web ]]; then
     echo "$label: no WPEWebProcess came up; its log:" >&2
     tail -40 "/tmp/$label.log" >&2

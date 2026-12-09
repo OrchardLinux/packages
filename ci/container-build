@@ -75,7 +75,8 @@ started=$(date +%s)
 if [[ -d /ccache ]]; then
   # Keep only what this build used, so the saved cache stays one build large.
   "${as_builder[@]}" ccache --evict-older-than "$(( $(date +%s) - started + 60 ))s" >/dev/null
-  "${as_builder[@]}" ccache --show-stats
+  # Verbose: also why calls could not be cached.
+  "${as_builder[@]}" ccache --show-stats --verbose
 fi
 
 # Exactly the planned package, for this architecture.
