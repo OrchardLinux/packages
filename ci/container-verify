@@ -6,6 +6,89 @@
 # nothing wrong with the result. Last, the -dev twins of [orchard-edge] swap
 # out the packages they are twins of, as `omarchy-channel-set edge` does.
 set -euo pipefail
+
+verify_armv7_omarchy_runtime() {
+  [[ $ORCHARD_ARCH == armv7h ]] || return 0
+
+  pacman -Q omarchy-a >/dev/null
+
+  local binary
+  if ! binary=$(command -v qs); then
+    echo 'armv7h omarchy-a: qs is not installed' >&2
+    return 1
+  fi
+  if [[ $(pacman -Qoq "$binary") != quickshell ]]; then
+    echo "armv7h omarchy-a: $binary is not owned by quickshell" >&2
+    return 1
+  fi
+
+  local linkage missing
+  if ! linkage=$(LC_ALL=C timeout -k 2 15 ldd "$binary" 2>&1); then
+    printf 'armv7h omarchy-a: ldd failed for %s:\n%s\n' "$binary" "$linkage" >&2
+    return 1
+  fi
+  missing=$(printf '%s\n' "$linkage" |
+    awk '$2 == "=>" && $3 == "not" && $4 == "found" { print $1 }' | LC_ALL=C sort -u)
+  if [[ -n $missing ]]; then
+    printf 'armv7h omarchy-a: qs has missing shared libraries:\n%s\n' "$missing" >&2
+    return 1
+  fi
+
+  # These are the Qt modules named by omarchy-a, Quickshell and the Qt apps
+  # in its closure. Arch Linux ARM publishes them, and one partial mirror
+  # update must not combine ABI-incompatible Qt releases on a tablet.
+  local qt_packages=(
+    qt6-base
+    qt6-declarative
+    qt6-imageformats
+    qt6-multimedia
+    qt6-svg
+    qt6-wayland
+  )
+  local package row installed version extra upstream expected=''
+  local mismatch=0
+  local rows=()
+  for package in "${qt_packages[@]}"; do
+    if ! row=$(pacman -Q "$package"); then
+      echo "armv7h omarchy-a: $package is not installed" >&2
+      return 1
+    fi
+    read -r installed version extra <<< "$row"
+    if [[ $installed != "$package" || -z $version || -n $extra ]]; then
+      echo "armv7h omarchy-a: unexpected pacman row for $package: $row" >&2
+      return 1
+    fi
+    rows+=("$row")
+    upstream=${version#*:}
+    upstream=${upstream%-*}
+    if [[ -z $expected ]]; then
+      expected=$upstream
+    elif [[ $upstream != "$expected" ]]; then
+      mismatch=1
+    fi
+  done
+  if (( mismatch )); then
+    printf 'armv7h omarchy-a: Qt runtime packages do not share one upstream version:\n' >&2
+    printf '  %s\n' "${rows[@]}" >&2
+    return 1
+  fi
+
+  local reported
+  if ! reported=$(LC_ALL=C QT_QPA_PLATFORM=offscreen LD_BIND_NOW=1 \
+      timeout -k 2 15 "$binary" --version 2>&1); then
+    printf 'armv7h omarchy-a: qs could not report a Quickshell version:\n%s\n' "$reported" >&2
+    return 1
+  fi
+  if ! grep -Eiq '(^|[[:space:]])quickshell[[:space:]:]+v?[0-9]' <<< "$reported"; then
+    printf 'armv7h omarchy-a: qs returned no Quickshell version:\n%s\n' "$reported" >&2
+    return 1
+  fi
+  printf '%s\n' "$reported"
+  echo "armv7h omarchy-a: Qt runtime $expected"
+}
+
+[[ ${BASH_SOURCE[0]} == "$0" ]] || return 0
+
 : "${ORCHARD_ARCH:?}" "${ORCHARD_SERVER_BASE:?}"
 bash /repo/ci/prepare-pacman
 replaced=(labwc wlroots0.20 mesa)
@@ -34,6 +117,7 @@ pacman -Sl orchard
   { echo 'pacman took a package elsewhere' >&2; exit 1; }
 pacman -Dk
 pacman -Qk "${ours[@]}"
+verify_armv7_omarchy_runtime
 [[ " ${ours[*]} " != *" labwc "* ]] || { [[ $(pacman -Qoq /usr/bin/labwc) == labwc ]]; labwc --version; }
 if [[ " ${ours[*]} " == *" mesa "* ]]; then
   # The GPU's own driver: PowerVR Vulkan on aarch64, the SGX543's on armv7h.
