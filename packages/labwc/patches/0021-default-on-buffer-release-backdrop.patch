@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Wed, 9 Dec 2026 10:45:00 +0100
+Subject: [PATCH] Turn buffer release and the fullscreen backdrop on by default
+
+releaseBuffersOnScanout, releaseIdleBuffers and fullscreenBackdrop now
+default to yes. Each can still be set to no in rc.xml, and the backdrop
+through its environment variable.
+
+On an iPad 5 (A9) with labwc -V: an idle output kept its floor of two
+buffers and logged "released 0 of 2". A fullscreen Firefox scanned out
+directly freed both ("released 2 of 2 ... direct scanout"), against one
+without releaseBuffersOnScanout, and composition resumed when it left.
+Direct scan-out stayed engaged with the backdrop on.
+
+latchReadyBuffers stays off: it shows a shell surface's frame one
+refresh later (the on-screen keyboard's first frame 18 -> 35 ms).
+maximizedScanout stays off: it hides the bar under maximized windows.
+
+Assisted-by: LLM
+---
+--- a/docs/labwc-config.5.scd
++++ b/docs/labwc-config.5.scd
+@@ -288,7 +288,7 @@ this is for compatibility with Openbox.
+ 	directly scanned out frames the buffers the display no longer holds are
+ 	released; they are allocated again when the output composites next,
+ 	which costs one slower frame. This lowers memory use on devices that
+-	share RAM with the GPU. Default is no.
++	share RAM with the GPU. Default is yes.
+ 
+ *<core><releaseIdleBuffers>* [yes|no]
+ 	Free all but one of an output's spare render buffers once the output
+@@ -299,7 +299,7 @@ this is for compatibility with Openbox.
+ 	allocates them again. A frame that shows a client's buffer directly
+ 	is not drawn by labwc and does not count. Each release is logged.
+ 	This lowers memory use on devices that share RAM with the GPU.
+-	Default is no.
++	Default is yes.
+ 
+ *<core><maximizedScanout>* [yes|no]
+ 	Allow a borderless maximized window (maximized on both axes with no
+@@ -329,7 +329,8 @@ this is for compatibility with Openbox.
+ 	exposing desktop wallpaper behind them in wlroots' scene graph, while
+ 	still being elided from the render list by wlroots' black-rect rule.
+ 	May also be toggled via the *LABWC_FULLSCREEN_BACKDROP* environment
+-	variable, or reloaded live via SIGHUP / `labwc --reconfigure`.
++	variable, or reloaded live via SIGHUP / `labwc --reconfigure`. Default
++	is yes.
+ 	Default is no.
+ 
+ *<core><promptCommand>*
+--- a/docs/rc.xml.all
++++ b/docs/rc.xml.all
+@@ -18,11 +18,11 @@
+     <xwaylandPersistence>no</xwaylandPersistence>
+     <primarySelection>yes</primarySelection>
+     <hideCursorUntilPointerInput>no</hideCursorUntilPointerInput>
+-    <releaseBuffersOnScanout>no</releaseBuffersOnScanout>
+-    <releaseIdleBuffers>no</releaseIdleBuffers>
++    <releaseBuffersOnScanout>yes</releaseBuffersOnScanout>
++    <releaseIdleBuffers>yes</releaseIdleBuffers>
+     <maximizedScanout>no</maximizedScanout>
+     <latchReadyBuffers>no</latchReadyBuffers>
+-    <fullscreenBackdrop>no</fullscreenBackdrop>
++    <fullscreenBackdrop>yes</fullscreenBackdrop>
+     <!--
+       # See labwc-config(5) for details
+       <promptCommand></promptCommand>
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1577,11 +1577,11 @@ rcxml_init(void)
+ 	rc.xwayland_persistence = false;
+ 	rc.primary_selection = true;
+ 	rc.hide_cursor_until_pointer_input = false;
+-	rc.release_buffers_on_scanout = false;
+-	rc.release_idle_buffers = false;
++	rc.release_buffers_on_scanout = true;
++	rc.release_idle_buffers = true;
+ 	rc.maximized_scanout = false;
+ 	rc.latch_ready_buffers = false;
+-	rc.fullscreen_backdrop = false;
++	rc.fullscreen_backdrop = true;
+ 	rc.overview_live = LAB_STATE_UNSPECIFIED;
+ 	rc.overview_swipe = false;
+ 
