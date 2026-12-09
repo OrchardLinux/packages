@@ -247,9 +247,6 @@ carries it moves on its own, and tablets get it with the next update:
   camera, omactivity) moves that twin in `[orchard-edge]`; `[orchard]` does
   not change.
 
-(The third link of the chain is not here: a **tools** release stamps the
-installer with that release.)
-
 How: the workflow *Follow sources* moves the pin (commit or orchard version,
 checksums, `pkgver`), commits that to `main` and starts the build, which builds
 just the packages whose version is new. Its scheduled run finds the release:
