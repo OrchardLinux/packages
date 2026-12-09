@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omaweb 0.1.1-3, omaweb-dev 0.1.1.96.g89c17f92a58-3
+
+- pacman lists Omaweb's optional video packages (the GStreamer plugins,
+  gst-libav and PipeWire audio output) when Omaweb is installed, as
+  Omaweb's own recipe has since it made them optional. The recipe here was
+  behind Omaweb's and is now the same.
+
 ### omarchy-a-dev, omaweb-dev, omacam-dev, omactivity-dev (new, [orchard-edge])
 
 - An edge channel, as upstream Omarchy has: the new pacman repository
