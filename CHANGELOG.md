@@ -12,6 +12,18 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 1:0.20.2-18
+
+- A fast swipe up from the bottom edge now plays the overview with the
+  finger, as a slow one does: the window shrinks and the other windows come
+  in together, nothing skipped. Only letting go decides whether it was a
+  flick (the finger still moving fast as it lifts); a flick still goes home
+  from a little lower than a slow drag.
+- Flicking a window up to close it in the overview no longer bounces back:
+  the flick's speed is measured over its last moments instead of being
+  averaged up from zero, and a flick closes from 300 px/s once the window
+  has moved 8 px, or any let-go above a quarter of the window's height.
+
 ### omaweb 0.1.1-3, omaweb-dev 0.1.1.96.g89c17f92a58-3
 
 - pacman lists Omaweb's optional video packages (the GStreamer plugins,

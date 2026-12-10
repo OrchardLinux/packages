@@ -198,7 +198,7 @@ index 93f54b2..580caaf 100644
  osk_report_press(struct seat *seat, struct wlr_surface *surface,
  		double lx, double ly, uint32_t time_msec)
 diff --git a/src/input/touch.c b/src/input/touch.c
-index 9562848..226a280 100644
+index 9562848..6f42262 100644
 --- a/src/input/touch.c
 +++ b/src/input/touch.c
 @@ -6,8 +6,6 @@
@@ -221,7 +221,7 @@ index 9562848..226a280 100644
   */
  static struct {
  	bool active;
-@@ -81,41 +79,41 @@ static struct {
+@@ -81,60 +79,61 @@ static struct {
  	double start_y;   /* where the finger began, in layout coordinates */
  	double height;    /* the output's */
  	double travel;    /* how far up it is now */
@@ -229,15 +229,17 @@ index 9562848..226a280 100644
 -	char *far_socket; /* its path, or NULL */
 -	int fd;           /* connected to far_socket, or -1 */
 -	double sent;      /* the last progress sent, -1 before any */
+-	bool fast;        /* a fast drag: nothing shows until it ends or slows */
+-	uint32_t start_time; /* when the finger came down */
+-	double velocity;  /* upward, in px per ms, smoothed */
+-	double last_travel;
+-	uint32_t last_time; /* 0 before the first motion */
+-} edge = { .fd = -1 };
 +	/* Past EDGE_RECEDE the cards follow the finger: where it crossed. */
 +	bool past;
 +	double past_x, past_y;
- 	bool fast;        /* a fast drag: nothing shows until it ends or slows */
- 	uint32_t start_time; /* when the finger came down */
- 	double velocity;  /* upward, in px per ms, smoothed */
- 	double last_travel;
- 	uint32_t last_time; /* 0 before the first motion */
--} edge = { .fd = -1 };
++	/* How far up it is, sampled: how fast it went as it lets go. */
++	struct overview_velocity speed;
 +} edge;
  
  /* Here the overview is open (its own gestures take 0.3 of the height). */
@@ -260,25 +262,44 @@ index 9562848..226a280 100644
  /*
 - * Every drag starts as a fast one: the overview and the far surface stay out
 - * of it, and only where it ends counts. Once it has gone on for EDGE_LOOK_MS
-+ * Every drag starts as a fast one: the overview stays out of it, and only where it ends counts. Once it has gone on for EDGE_LOOK_MS
-  * and is slower than EDGE_SLOW (px per ms), it is a slow one, which shows the
-  * way as it goes and can be dragged back. A flick never gets there.
+- * and is slower than EDGE_SLOW (px per ms), it is a slow one, which shows the
+- * way as it goes and can be dragged back. A flick never gets there.
++ * While the finger is down every drag is the same, fast or slow: the
++ * overview follows it. Only letting go can be a flick: the finger still
++ * going up faster than EDGE_FLICK (px per s) over its last moments, and not
++ * rested for more than EDGE_REST_MS before it lifted.
   */
- #define EDGE_LOOK_MS 90
- #define EDGE_SLOW 0.6
+-#define EDGE_LOOK_MS 90
+-#define EDGE_SLOW 0.6
++#define EDGE_FLICK 600.0
++#define EDGE_REST_MS 80
  
 -/* Where a drag that ends here goes: 2 the far command, 1 the overview, 0
+- * nowhere. A fast drag needs to have gone half the overview's way. */
 +/* Where a drag that ends here goes: 2 the home screen, 1 the overview, 0
-  * nowhere. A fast drag needs to have gone half the overview's way. */
++ * nowhere. A flick needs to have gone half the overview's way. */
  static int
- edge_end_target(double travel, bool fast)
+-edge_end_target(double travel, bool fast)
++edge_end_target(double travel, bool flick)
  {
 -	if (travel >= edge.height * EDGE_FAR) {
-+	if (travel >= edge.height * (fast ? EDGE_FAR_FAST : EDGE_FAR)) {
++	if (travel >= edge.height * (flick ? EDGE_FAR_FAST : EDGE_FAR)) {
  		return 2;
  	}
- 	return !fast || travel >= edge.height * EDGE_OPEN / 2 ? 1 : 0;
-@@ -124,17 +122,10 @@ edge_end_target(double travel, bool fast)
+-	return !fast || travel >= edge.height * EDGE_OPEN / 2 ? 1 : 0;
++	return !flick || travel >= edge.height * EDGE_OPEN / 2 ? 1 : 0;
++}
++
++/* Whether a finger lifting at @time_msec flicked. */
++static bool
++edge_flicked(uint32_t time_msec)
++{
++	if ((uint32_t)(time_msec - overview_velocity_last_time(&edge.speed)) > EDGE_REST_MS) {
++		return false;
++	}
++	return overview_velocity_get(&edge.speed) > EDGE_FLICK;
+ }
+ 
  static double
  edge_overview_travel(double travel)
  {
@@ -298,11 +319,10 @@ index 9562848..226a280 100644
  static double
  edge_far_progress(double travel)
  {
-@@ -142,51 +133,6 @@ edge_far_progress(double travel)
- 	return fmin(1, fmax(0, (travel - from) / (to - from)));
+@@ -143,122 +142,44 @@ edge_far_progress(double travel)
  }
  
--static void
+ static void
 -edge_send(const char *line)
 -{
 -	if (edge.fd < 0 && edge.far_socket) {
@@ -347,13 +367,15 @@ index 9562848..226a280 100644
 -	edge.sent = p;
 -}
 -
- static void
- edge_stop(bool released)
+-static void
+-edge_stop(bool released)
++edge_stop(bool released, uint32_t time_msec)
  {
-@@ -195,35 +141,9 @@ edge_stop(bool released)
+ 	if (!edge.active) {
+ 		return;
  	}
  	edge.active = false;
- 	int target = released ? edge_end_target(edge.travel, edge.fast) : 0;
+-	int target = released ? edge_end_target(edge.travel, edge.fast) : 0;
 -	bool far = target == 2 && edge.far_command;
 -	if (far && edge.sent < 0) {
 -		/* A fast drag: the follower opens the launcher at once, which
@@ -383,13 +405,19 @@ index 9562848..226a280 100644
 -		if (!followed) {
 -			spawn_async_no_shell(edge.far_command);
 -		}
+-	} else if (released && edge.fast && target == 1) {
+-		/* A fast drag that ended where the overview is: it opens. */
++	bool flick = released && edge_flicked(time_msec);
++	int target = released ? edge_end_target(edge.travel, flick) : 0;
 +	if (target == 2) {
 +		/* Far enough: on to the home screen, a flick as much as a drag. */
 +		overview_gesture_home();
- 	} else if (released && edge.fast && target == 1) {
- 		/* A fast drag that ended where the overview is: it opens. */
++	} else if (flick && target == 1) {
++		/* A flick that ended where the overview is: it opens. */
  		overview_gesture_open();
-@@ -232,12 +152,10 @@ edge_stop(bool released)
+-	} else if (released && !edge.fast) {
++	} else if (released && !flick) {
+ 		overview_gesture_end();
  	} else {
  		overview_gesture_end_closed();
  	}
@@ -402,15 +430,25 @@ index 9562848..226a280 100644
 +edge_motion(double lx, double ly, uint32_t time_msec)
  {
  	edge.travel = edge.start_y - ly;
- 	if (edge.last_time && time_msec != edge.last_time) {
-@@ -254,11 +172,18 @@ edge_motion(double ly, uint32_t time_msec)
- 	if (edge.fast) {
- 		return;
- 	}
+-	if (edge.last_time && time_msec != edge.last_time) {
+-		double v = (edge.travel - edge.last_travel)
+-			/ (uint32_t)(time_msec - edge.last_time);
+-		edge.velocity = edge.velocity * 0.5 + v * 0.5;
+-	}
+-	edge.last_travel = edge.travel;
+-	edge.last_time = time_msec;
+-	if (edge.fast && (uint32_t)(time_msec - edge.start_time) >= EDGE_LOOK_MS
+-			&& edge.velocity < EDGE_SLOW) {
+-		edge.fast = false;
+-	}
+-	if (edge.fast) {
+-		return;
+-	}
 -	/* First the follower, which decides whether the overview goes back. */
 -	if (edge.far_command) {
 -		edge_follow(edge.travel);
 -	}
++	overview_velocity_add(&edge.speed, edge.travel, time_msec);
  	overview_gesture_update(edge_overview_travel(edge.travel), time_msec);
 +	/* Past the overview the cards go with the finger, up and sideways. */
 +	bool past = edge.travel >= edge.height * EDGE_RECEDE;
@@ -426,7 +464,7 @@ index 9562848..226a280 100644
  }
  
  static struct wlr_surface *
-@@ -559,20 +484,13 @@ handle_bottom_swipe_motion(struct seat *seat, struct touch_point *point,
+@@ -559,20 +480,11 @@ handle_bottom_swipe_motion(struct seat *seat, struct touch_point *point,
  			edge.touch_id = point->touch_id;
  			edge.start_y = point->swipe.y;
  			edge.height = box.height;
@@ -438,18 +476,21 @@ index 9562848..226a280 100644
 -				? xstrdup(config->bottom_swipe_far_socket) : NULL;
 -			edge.fd = -1;
 -			edge.sent = -1;
- 			uint32_t took = event->time_msec - point->swipe.time;
- 			edge.velocity = (point->swipe.y - ly) / (took ? took : 1);
- 			edge.fast = true;
-+			edge.past = false;
- 			edge.start_time = point->swipe.time;
- 			edge.last_time = 0;
+-			uint32_t took = event->time_msec - point->swipe.time;
+-			edge.velocity = (point->swipe.y - ly) / (took ? took : 1);
+-			edge.fast = true;
+-			edge.start_time = point->swipe.time;
+-			edge.last_time = 0;
 -			edge_motion(ly, event->time_msec);
++			edge.past = false;
++			/* From where the finger came down, as the swipe began. */
++			overview_velocity_reset(&edge.speed);
++			overview_velocity_add(&edge.speed, 0, point->swipe.time);
 +			edge_motion(lx, ly, event->time_msec);
  		} else {
  			spawn_async_no_shell(config->bottom_swipe_command);
  		}
-@@ -607,7 +525,7 @@ handle_touch_motion(struct wl_listener *listener, void *data)
+@@ -607,7 +519,7 @@ handle_touch_motion(struct wl_listener *listener, void *data)
  			return;
  		}
  		if (edge.active && edge.touch_id == event->touch_id) {
@@ -458,6 +499,24 @@ index 9562848..226a280 100644
  			return;
  		}
  		if (overview_finger.active && overview_finger.touch_id == event->touch_id) {
+@@ -757,7 +669,7 @@ handle_touch_up(struct wl_listener *listener, void *data)
+ 		/* The first of the four fingers to lift ends their gesture. */
+ 		four_fingers_stop();
+ 		if (edge.active && edge.touch_id == event->touch_id) {
+-			edge_stop(/*released*/ true);
++			edge_stop(/*released*/ true, event->time_msec);
+ 		}
+ 		if (overview_finger.active && overview_finger.touch_id == event->touch_id) {
+ 			overview_finger.active = false;
+@@ -794,7 +706,7 @@ handle_touch_cancel(struct wl_listener *listener, void *data)
+ 		}
+ 		four_fingers_stop();
+ 		if (edge.active && edge.touch_id == event->touch_id) {
+-			edge_stop(/*released*/ false);
++			edge_stop(/*released*/ false, 0);
+ 		}
+ 		if (overview_finger.active && overview_finger.touch_id == event->touch_id) {
+ 			overview_finger.active = false;
 diff --git a/src/layers.c b/src/layers.c
 index eaa93f2..9c31405 100644
 --- a/src/layers.c
