@@ -1,0 +1,135 @@
+#!/usr/bin/env bash
+# wpewebkit installed (ci/test-installed runs this in a fresh container with a
+# tablet's repositories): Omaweb from [orchard] starts on this WebKit headless,
+# as its own smoke test starts it, and opens a plain page, a video page and a
+# WebGL page. For each, the browser's processes and their memory (PSS, from
+# /proc/PID/smaps_rollup) are logged, and whether WebKit's GPU process
+# (WPEGPUProcess) ever ran: with WebGPU off, Omaweb's default, WebKit 2.54
+# starts it only for what this build leaves off by default (GPU-process
+# WebGL, canvas and media; media capture), so it should not.
+# On aarch64, WPE's MiniBrowser with WebGPU switched on opens a page that asks
+# for a WebGPU adapter: there the GPU process does start, which shows that the
+# check above would see it.
+#
+# Fails when Omaweb or its web process does not come up. A GPU process with
+# WebGPU off is reported (a warning), not failed: it costs memory, not function.
+set -euo pipefail
+: "${ORCHARD_ARCH:?}"
+pacman -S --noconfirm --needed omaweb ttf-jetbrains-mono-nerd qt6-svg gst-plugins-base gst-plugins-good >/dev/null
+pacman -Q wpewebkit omaweb
+useradd -m tablet 2>/dev/null || true
+install -d -o tablet -m 700 /run/user/1000-tablet
+pages=/tmp/pages
+mkdir -p "$pages"
+cat > "$pages/plain.html" <<'HTML'
+<!doctype html><title>plain</title>
+<h1>A plain page</h1><p>Text, a list and a link, nothing else.</p><ul><li>one</li><li>two</li></ul><a href="#">link</a>
+HTML
+# Five seconds of VP8 (decoded by GStreamer's vpx plugin, in software here).
+gst-launch-1.0 -q videotestsrc num-buffers=150 ! video/x-raw,width=640,height=360,framerate=30/1 \
+  ! vp8enc deadline=1 ! webmmux ! filesink location="$pages/video.webm"
+cat > "$pages/video.html" <<'HTML'
+<!doctype html><title>video</title>
+<video src="video.webm" autoplay muted loop playsinline preload="auto" width="640" height="360"></video>
+HTML
+cat > "$pages/webgl.html" <<'HTML'
+<!doctype html><title>webgl</title><canvas width="300" height="300"></canvas>
+<script>
+const gl = document.querySelector('canvas').getContext('webgl');
+(function frame(t) { if (gl) { gl.clearColor(Math.sin(t / 500) / 2 + .5, .3, .6, 1); gl.clear(gl.COLOR_BUFFER_BIT); }
+  requestAnimationFrame(frame); })(0);
+</script>
+HTML
+cat > "$pages/webgpu.html" <<'HTML'
+<!doctype html><title>webgpu</title>
+<script>navigator.gpu ? navigator.gpu.requestAdapter().then(a => document.title = a ? 'adapter' : 'no adapter')
+                      : document.title = 'no navigator.gpu';</script>
+HTML
+chmod -R a+rX "$pages"
+cat > /tmp/phone.json <<'JSON'
+{ "screens": [ { "name": "phone", "x": 0, "y": 0, "width": 375, "height": 667, "logicalDpi": 96, "dpr": 2 } ] }
+JSON
+chmod 644 /tmp/phone.json
+
+# The tablet user's processes: name, PID and PSS in kB. Read as that user:
+# root in the container has no ptrace rights over them (no CAP_SYS_PTRACE),
+# and smaps_rollup and maps need those.
+as_tablet() { runuser -u tablet -- "$@"; }
+processes() {
+  local pid name pss
+  for pid in $(pgrep -u tablet); do
+    name=$(tr '\0' '\n' < "/proc/$pid/cmdline" | head -1) || continue
+    [[ -n $name ]] || continue
+    pss=$(as_tablet awk '/^Pss:/ { print $2 }' "/proc/$pid/smaps_rollup" 2>/dev/null) || continue
+    printf '%s %s %s\n' "${name##*/}" "$pid" "${pss:-0}"
+  done
+}
+
+# run LABEL SECONDS COMMAND...: start COMMAND as the tablet user, watch for the
+# GPU process every half second, and log the processes after SECONDS.
+gpu_seen=()
+run() {
+  local label=$1 settle=$2; shift 2
+  pkill -u tablet 2>/dev/null || true
+  sleep 1
+  runuser -u tablet -- env HOME=/home/tablet XDG_RUNTIME_DIR=/run/user/1000-tablet \
+    QT_QPA_PLATFORM=offscreen:configfile=/tmp/phone.json OMAWEB_RENDERER=software QT_FORCE_STDERR_LOGGING=1 \
+    WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 timeout -k 5 $((settle + 30)) "$@" > "/tmp/$label.log" 2>&1 &
+  local launcher=$! gpu=no start=$SECONDS
+  while (( SECONDS - start < settle )); do
+    if pgrep -u tablet -f WPEGPUProcess >/dev/null; then gpu=yes; fi
+    sleep 0.5
+  done
+  local table
+  table=$(processes || true)
+  echo "== $label: processes after ${settle} s (name, PID, PSS kB)"
+  sort <<<"$table" | column -t
+  awk '{ sum += $3 } END { printf "   total PSS: %d kB\n", sum }' <<<"$table"
+  local web
+  web=$(pgrep -u tablet -f WPEWebProcess | head -1 || true)
+  if [[ -n $web ]] && as_tablet grep -q 'libgstvpx' "/proc/$web/maps" 2>/dev/null; then
+    echo "   the web process has GStreamer's VP8 decoder loaded"
+  fi
+  echo "   WPEGPUProcess ran during this run: $gpu"
+  [[ $gpu == no ]] || gpu_seen+=("$label")
+  pkill -u tablet 2>/dev/null || true
+  wait "$launcher" 2>/dev/null || true
+  if [[ -z $table ]]; then
+    echo "$label: no process memory could be read" >&2
+    return 1
+  fi
+  if [[ -z $web ]]; then
+    echo "$label: no WPEWebProcess came up; its log:" >&2
+    tail -40 "/tmp/$label.log" >&2
+    return 1
+  fi
+}
+
+settle=20
+[[ $ORCHARD_ARCH != armv7h ]] || settle=30
+failed=0
+run omaweb-plain "$settle" omaweb "file://$pages/plain.html" || failed=1
+run omaweb-video "$settle" omaweb "file://$pages/video.html" || failed=1
+run omaweb-webgl "$settle" omaweb "file://$pages/webgl.html" || failed=1
+off=("${gpu_seen[@]}")
+if (( ${#off[@]} )); then
+  echo "::warning title=wpewebkit ($ORCHARD_ARCH)::WPEGPUProcess started with WebGPU off: ${off[*]}"
+else
+  echo "With WebGPU off ($ORCHARD_ARCH): WPEGPUProcess did not start on any page."
+fi
+
+# The control: WebGPU on (aarch64 builds it). Logged only: the runner has no GPU.
+if [[ $ORCHARD_ARCH == aarch64 ]]; then
+  minibrowser=/usr/lib/wpe-webkit-2.0/MiniBrowser
+  [[ -x $minibrowser ]] || minibrowser=$(find /usr/lib /usr/libexec -name MiniBrowser -type f -perm -u+x 2>/dev/null | head -1)
+  if [[ -n $minibrowser ]]; then
+    gpu_seen=()
+    run minibrowser-webgpu-on "$settle" "$minibrowser" --headless --features=+WebGPU "file://$pages/webgpu.html" || true
+    gpu_seen=()
+    run minibrowser-webgpu-off "$settle" "$minibrowser" --headless "file://$pages/webgpu.html" || true
+    grep -i 'gpu\|adapter\|vulkan' /tmp/minibrowser-webgpu-on.log | head -20 || true
+  else
+    echo "no MiniBrowser in the package: no WebGPU-on control"
+  fi
+fi
+exit "$failed"

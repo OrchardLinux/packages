@@ -9,6 +9,8 @@
 #   LOCAL_REPO=DIR  packages built before this one (*.pkg.tar.zst, Arch only):
 #                   the build takes them ahead of the published [orchard]
 #   PACKAGER=TEXT   the packager the package names (default: the CI's)
+#   NATIVE_CLANG=1  armv7h: compile with the host's own 64-bit clang and lld
+#                   (tools/pkgrepo NATIVE_CLANG; ci/container-native-clang)
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
@@ -29,5 +31,12 @@ else
   # The published repository, for what the package needs from it.
   mounts+=(-e ORCHARD_SERVER_BASE="https://github.com/${GITHUB_REPOSITORY:-OrchardLinux/packages}/releases/download")
   [[ -z ${LOCAL_REPO:-} ]] || mounts+=(-v "$(cd "$LOCAL_REPO" && pwd):/local:ro,z")
+  if [[ ${NATIVE_CLANG:-} == 1 && $arch == armv7h ]]; then
+    native=$(mktemp -d)
+    # Root's files in the container: removed by a container too.
+    trap '"$here/container" aarch64 -v "$native:/native:z" -- rm -rf /native/usr; rmdir -- "$native"' EXIT
+    "$here/container" aarch64 -v "$repo:/repo:ro,z" -v "$native:/native:z" -- bash /repo/ci/container-native-clang
+    mounts+=(-v "$native:/native:ro,z")
+  fi
   "$here/container" "$arch" "${mounts[@]}" -- bash /repo/ci/container-build "$package" "$version"
 fi

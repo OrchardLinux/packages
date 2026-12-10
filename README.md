@@ -23,6 +23,7 @@ built for both.
 | `wlroots0.20` | yes | yes | Arch's wlroots 0.20 with fast rotated software compositing and a GLES2 renderer that reads shared-memory buffers in place. Replaces Arch's `wlroots0.20`. |
 | `labwc` | yes | yes | Labwc with the tablet patches: touch input fixes, bottom-edge swipe, session transitions, the overview. Replaces Arch's `labwc`. |
 | `libqmi` | yes | yes | Arch's libqmi that also opens modems whose firmware lacks CTL Get Version Info (the iPhone 6's baseband), so ModemManager can use them. Replaces Arch's `libqmi`. |
+| `wpewebkit` | yes | yes | WPE WebKit for Omaweb. Skia skips filter work outside the damaged region on both architectures. The bindings generator handles 32-bit Perl on armv7h. The aarch64 build supports WebGPU through wgpu-native (off unless the browser switches it on). Follows WebKit's stable releases from wpewebkit.org, checked against their checksums and signatures. Replaces Arch's `wpewebkit`. |
 | `libva-v4l2-request` | yes | - | VA-API on orchard's hardware video decoders. |
 | `omactivity` | yes | yes | The touch task manager, from [OrchardLinux/omactivity](https://github.com/OrchardLinux/omactivity). Follows its releases (the published pin is newer than v0.1.0; its next release moves it). |
 | `omacam` | yes | yes | Camera, the camera app (live picture of the device's cameras, photos to Pictures), from [OrchardLinux/camera](https://github.com/OrchardLinux/camera), which keeps the recipe and builds it from each commit. Follows its releases. |
@@ -243,6 +244,12 @@ carries it moves on its own, and tablets get it with the next update:
 - an **Omarchy A** release moves the `omarchy-a` package to that release;
 - the other followed sources (omactivity, omacalc and the rest) move their
   package the same way when they tag a release;
+- a **WebKit** stable release (an even minor version, 2.54.x) on
+  wpewebkit.org moves `wpewebkit` to it, once the archive matches the
+  published checksum, carries a good signature by a WebKit release key
+  (`packages/wpewebkit/keys/`) and every patch of the recipe still applies.
+  When one does not, the *Follow sources* run fails with the reason and
+  nothing moves until the recipe is fixed (its PKGBUILD says how);
 - a new commit on the `main` of a source with a -dev twin (omarchy-a, omaweb,
   camera, omactivity) moves that twin in `[orchard-edge]`; `[orchard]` does
   not change.
@@ -289,9 +296,19 @@ key made for each publish.
 Alpine's official image (the release minimal-linux uses), `armv7` in its
 32-bit mode. `aarch64` builds in a pinned Arch
 Linux ARM image; `armv7h` in Arch Linux ARM's official ARMv7 root, run by the
-runner's 64-bit kernel in 32-bit mode, without emulation. Each build first
+runner's 64-bit kernel in 32-bit mode, or under qemu-arm on the runners whose
+CPU has no 32-bit mode. WebKit's `armv7h` build compiles with the runner's own
+64-bit clang and lld (`tools/pkgrepo` `NATIVE_CLANG`, `ci/container-native-clang`),
+which the kernel runs directly in either case: a 32-bit compiler under qemu-arm
+takes it past GitHub's six hours. Each build first
 updates its container fully, installs what the recipe names, and runs
-`makepkg` as an unprivileged user. Mesa keeps a compiler cache between builds.
+`makepkg` as an unprivileged user. Mesa and WebKit keep a compiler cache between
+builds. A package that needs another package of the same push (WebKit on
+aarch64 needs wgpu-native) is built in a second round, against the package the
+first round built (`tools/pkgrepo plan`, `matrix2`). A package with its own
+test of itself installed (`packages/NAME/tests/installed`) runs it after its
+build, in a fresh container (`ci/test-installed`): WebKit's starts Omaweb on
+it and logs the browser's processes and their memory.
 
 Locally, on an arm64 Linux host with Docker, or a Mac with Podman's VM:
 

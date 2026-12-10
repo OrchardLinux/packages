@@ -1,0 +1,257 @@
+# Maintainer: Jan Alexander Steffens (heftig) <heftig@archlinux.org>
+# ALARM: Kevin Mihelich <kevin@archlinuxarm.org>
+#  - build v7 with vfpv3, neon is broken
+#
+# Based on Arch extra/wpewebkit 2.54.4-1 (360091f7294d) and ALARM's
+# armv7h changes (45e46525aa08). Hasher.pm produces identical IDL tables
+# on 32- and 64-bit Perl. The Skia backport skips filters outside damage.
+# The WPE WebGPU backend uses Vulkan, available on our aarch64 targets.
+#
+# Orchard: following WebKit's releases
+#
+# Nobody bumps this recipe by hand. The follow-sources workflow
+# (`tools/pkgrepo bump`, release_index_follow) watches
+# https://wpewebkit.org/releases/ (source.json "index") and moves pkgver to
+# each new stable release (an even minor version: 2.54.x, 2.56.0), with
+# pkgrel 1, once:
+#  - the archive's SHA-256 matches the published wpewebkit-X.Y.Z.tar.xz.sums,
+#  - wpewebkit-X.Y.Z.tar.xz.asc is a good signature by one of source.json
+#    "signers" (the release keys of https://wpewebkit.org/release/verify/,
+#    kept in ../keys/), and
+#  - every patch below applies with `patch --fuzz=0`, as prepare() applies it.
+# It commits that to main and the build publishes it. When a patch stops
+# applying, the follow run fails with patch's output and moves nothing: then
+# it is our work.
+#
+# To update a patch: apply the series to the new release's tree in order,
+# fix the one that fails, regenerate it with `git diff` (or `diff -u`) from
+# the tree's top directory (paths a/... b/...), put its new sha256 into
+# sha256sums, and push; the next follow run (or `tools/pkgrepo bump --package
+# wpewebkit`) takes the release. To drop a patch that the release already
+# carries (WebKit took it upstream): remove the file from patches/, from
+# source=() and its line from sha256sums. The Hasher.pm patch goes with the
+# hash checks in prepare() and check() (and ../tests/webkit-hashtable-scan.py).
+# A new stable series (2.56.0) can also need Arch's recipe changes (new
+# dependencies or CMake options): compare with Arch's extra/wpewebkit.
+
+pkgname=wpewebkit
+epoch=1
+pkgver=2.54.4
+pkgrel=6
+pkgdesc="Embeddable web content engine"
+url="https://wpewebkit.org"
+arch=('aarch64' 'armv7h')
+license=(
+  # :sort ui /\v^\s*['"]?/
+  'AFL-2.0 OR GPL-2.0-or-later'
+  Apache-2.0
+  'Apache-2.0 WITH LLVM-exception'
+  BSD-2-Clause
+  BSD-2-Clause-Views
+  BSD-3-Clause
+  BSD-Source-Code
+  BSL-1.0
+  bzip2-1.0.6
+  GPL-2.0-only
+  'GPL-3.0-only WITH Autoconf-exception-3.0'
+  'GPL-3.0-or-later WITH Bison-exception-2.2'
+  ICU
+  ISC
+  LGPL-2.1-only
+  LGPL-2.1-or-later
+  MIT
+  MPL-1.1
+  MPL-2.0
+  NCSA
+  'NCSA OR MIT'
+  OFL-1.1
+  SunPro
+  Unicode-TOU
+)
+# No debug information and no LTO, as ALARM builds it: both would push the
+# 32-bit link of libWPEWebKit past its 4 GiB address space.
+options=('!lto' '!debug')
+depends=(
+  at-spi2-core
+  atk
+  bubblewrap
+  cairo
+  enchant
+  expat
+  fontconfig
+  freetype2
+  glib2
+  glibc
+  gst-plugins-bad-libs
+  gst-plugins-base-libs
+  gstreamer
+  harfbuzz
+  harfbuzz-icu
+  hyphen
+  icu
+  lcms2
+  libatomic
+  libavif
+  libdrm
+  libepoxy
+  libgcc
+  libgcrypt
+  libinput
+  libjpeg-turbo
+  libjxl
+  libpng
+  libseccomp
+  libsoup3
+  libstdc++
+  libsystemd
+  libtasn1
+  libwebp
+  libxkbcommon
+  libxml2
+  libxslt
+  mesa
+  openjpeg2
+  sqlite
+  ttf-font
+  wayland
+  woff2
+  xdg-dbus-proxy
+  zlib
+)
+# Also supplies the headers used by the dlopen backend at build time.
+depends_aarch64=(wgpu-native)
+makedepends=(
+  clang
+  cmake
+  gi-docgen
+  glib2-devel
+  gobject-introspection
+  gperf
+  gst-plugins-bad
+  lld
+  ninja
+  python
+  ruby
+  ruby-stdlib
+  systemd
+  unifdef
+  wayland-protocols
+)
+optdepends=(
+  'geoclue: Geolocation support'
+  'gst-libav: nonfree media decoding'
+  'gst-plugins-bad: media decoding'
+  'gst-plugins-good: media decoding'
+)
+provides=(libWPEWebKit-2.0.so)
+source=(
+  $url/releases/wpewebkit-$pkgver.tar.xz
+  0001-bindings-Hasher.pm-32-bit-Perl.patch
+  0001-skia-skip-filters-outside-damage.patch
+  0002-threaded-compositor-video-callbacks-and-async-purge.patch
+  0010-webgpu-wgpu-core.patch
+  0011-webgpu-wgpu-graphics.patch
+  0012-webgpu-wpe-presentation-sandbox-build.patch
+)
+sha256sums=('1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7'
+            '2c97d776ca89c7e77daf9f72f51bfcaf5aceda9dbd3e8a56381ea9073cad5060'
+            '9ed629243243b08f34cc5672cc4e071292ce678ff0b6be5dfb5b8d31e7c0bc7e'
+            '2de42d943e3598e460e78a932c516c24de04dc7767defd3d0bf1ea57aee2b1bf'
+            'cbd4778b2dbefa58436768e70bdc8b2aa51dd32b20cd22172ea2b04db6977087'
+            'ded7822ea6880d069e7ff4195af6a93d756cb67d852ecc9871c102147d93bed2'
+            'f8dd04249e32804f29820b764d269712aff4daad2cf1aae9bbce751d271e2eab')
+
+prepare() {
+  cd wpewebkit-$pkgver
+  local file
+  for file in "${source[@]:1}"; do
+    patch --batch --fuzz=0 -p1 -i "$srcdir/$file"
+  done
+
+  # The generator's hashes on this Perl must be a 64-bit Perl's (computed there,
+  # with the unpatched Hasher.pm's native path): short, 4..16-byte and >48-byte
+  # keys. On armv7h's Perl without the patch every key hashes alike.
+  perl -I Source/WebCore/bindings/scripts -MConfig -MHasher -e '
+    my %want = (setTimeout => 0x00c702, location => 0x759d42, HTMLElement => 0xd9b292,
+                "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuv" => 0xb97559);
+    my $bad = 0;
+    for my $key (sort keys %want) {
+      my $got = Hasher::GenerateHashValue($key);
+      $bad++ if $got != $want{$key};
+      printf "Hasher.pm: perl ivsize %d, %s = 0x%06x (64-bit Perl: 0x%06x)\n",
+        $Config{ivsize}, length($key) > 16 ? length($key) . "-byte key" : $key, $got, $want{$key};
+    }
+    die "Hasher.pm: the bindings generator does not hash as a 64-bit Perl does\n" if $bad;
+    print "Hasher.pm: hashes match a 64-bit Perl\n";'
+}
+
+build() {
+  local cmake_options=(
+    -D CMAKE_BUILD_TYPE=Release
+    -D CMAKE_INSTALL_LIBDIR=lib
+    -D CMAKE_INSTALL_LIBEXECDIR=lib
+    -D CMAKE_INSTALL_PREFIX=/usr
+    -D CMAKE_SKIP_RPATH=ON
+    -D ENABLE_DOCUMENTATION=ON
+    -D ENABLE_MINIBROWSER=ON
+    -D ENABLE_SPEECH_SYNTHESIS=OFF
+    -D ENABLE_WPE_LEGACY_API=OFF
+    -D ENABLE_WEBGPU=OFF
+    -D ENABLE_WPE_PLATFORM=ON
+    -D PORT=WPE
+    -D USE_FLITE=OFF
+    -D USE_LIBBACKTRACE=OFF
+  )
+
+  # Skia uses malloc_usable_size
+  CFLAGS="${CFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
+  CXXFLAGS="${CXXFLAGS/_FORTIFY_SOURCE=3/_FORTIFY_SOURCE=2}"
+
+  if [[ $CARCH == aarch64 ]]; then
+    cmake_options+=(-D USE_WGPU_NATIVE=ON)
+  else
+    # The armv7h SGX driver has no Vulkan implementation.
+    cmake_options+=(-D USE_WGPU_NATIVE=OFF)
+    # Clang and lld, as Arch's recipe builds it (ALARM's has them commented
+    # out). In CI they are the runner's 64-bit programs (ci/container-build
+    # /native): WebKit compiles in a fraction of the time a 32-bit compiler
+    # needs under emulation, and the 64-bit lld links libWPEWebKit without a
+    # 4 GiB address space. -mthumb: Thumb-2, GCC's default here, which
+    # JavaScriptCore's JIT needs (CMake's ARM_THUMB2_DETECTED).
+    export CC=clang CXX=clang++
+    CFLAGS="${CFLAGS//neon/vfpv3} -mthumb"
+    CXXFLAGS="${CXXFLAGS//neon/vfpv3} -mthumb"
+    LDFLAGS+=" -fuse-ld=lld"
+  fi
+
+  cmake -S wpewebkit-$pkgver -B build -G Ninja "${cmake_options[@]}"
+  cmake --build build
+}
+
+check() {
+  # The largest generated hash table (the window's, 2048 slots) uses hundreds of
+  # its primary slots with short chains; built with the 32-bit hash, about 100
+  # and one chain of hundreds (../tests/webkit-hashtable-scan.py).
+  local library
+  library=$(find build/lib -name 'libWPEWebKit-2.0.so.*' -type f)
+  [[ -n $library ]]
+  python3 "$startdir/webkit-hashtable-scan.py" $library
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+
+  # Orchard: Arch's wpewebkit-docs, not packaged here.
+  rm -r "$pkgdir"/usr/share/doc
+
+  cd wpewebkit-$pkgver
+  find Source -name 'COPYING*' -or -name 'LICENSE*' -print0 | sort -z |
+    while IFS= read -d $'\0' -r _f; do
+      echo "### $_f ###"
+      cat "$_f"
+      echo
+    done |
+    install -Dm644 /dev/stdin "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
+
+# vim:set sw=2 sts=-1 et:

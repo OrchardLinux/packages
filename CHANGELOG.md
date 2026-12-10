@@ -40,6 +40,23 @@ to `main` publishes every changed version at once, so when merging, rename
   released app again swaps it back. Tablets that do not add the repository
   see no change.
 
+### wpewebkit 1:2.54.4-6
+
+- [orchard] now carries WebKit for every tablet, 32-bit and 64-bit, and
+  follows WebKit's stable releases by itself: each new release (checked
+  against its published checksum and signature) is built with our changes
+  and published without anyone bumping it.
+- On the 32-bit boards, web pages in Omaweb work again: their JavaScript
+  sees `setTimeout`, `location`, `fetch` and the rest of the window, which
+  Arch Linux ARM's WebKit 2.54 build lost there (its bindings generator
+  needs 64-bit Perl).
+- Video in Omaweb runs smoother: WebKit no longer
+  repaints page effects outside the area that changed. On the iPad 5 a 1080p
+  YouTube video went from 40 to 60 displayed frames a second.
+- Video-only frames no longer wait for the browser's main thread.
+- On 64-bit tablets WebKit can run WebGPU pages through wgpu-native. It is
+  off unless the browser switches it on; Omaweb leaves it off.
+
 ### wgpu-native 27.0.4.1-2
 
 - New on 64-bit tablets: the Vulkan WebGPU library that Omaweb's WebKit uses

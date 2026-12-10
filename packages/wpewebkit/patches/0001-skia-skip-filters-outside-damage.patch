@@ -1,0 +1,129 @@
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.cpp
+@@ -480,8 +480,10 @@
+     return state;
+ }
+ 
+-bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMatrix& parentTransform, const TransformationMatrix& futureParentTransform, MonotonicTime time)
+-{
++bool SkiaCompositingLayer::computeTransformsAndAnimations(const TransformationMatrix& parentTransform, const TransformationMatrix& futureParentTransform, MonotonicTime time, bool& hasHolePunchVideo)
++{
++    if (m_contentsBuffer && m_contentsBuffer->type() == CoordinatedPlatformLayerBuffer::Type::HolePunch)
++        hasHolePunchVideo = true;
+     m_animationsState = syncAnimations(time);
+     bool hasRunningAnimations = m_animationsState ? m_animationsState->isRunning : false;
+ 
+@@ -540,14 +542,14 @@
+ 
+     if (m_mask) {
+         auto& maskParent = m_replicatedLayer ? *m_replicatedLayer : *this;
+-        hasRunningAnimations |= m_mask->computeTransformsAndAnimations(maskParent.m_transforms.combined, maskParent.m_transforms.futureCombined, time);
++        hasRunningAnimations |= m_mask->computeTransformsAndAnimations(maskParent.m_transforms.combined, maskParent.m_transforms.futureCombined, time, hasHolePunchVideo);
+     }
+     if (m_replica)
+-        hasRunningAnimations |= m_replica->computeTransformsAndAnimations(m_transforms.combined, m_transforms.futureCombined, time);
++        hasRunningAnimations |= m_replica->computeTransformsAndAnimations(m_transforms.combined, m_transforms.futureCombined, time, hasHolePunchVideo);
+ 
+     m_shouldBlend = !!m_blendMode;
+     for (auto& child : m_children) {
+-        hasRunningAnimations |= child->computeTransformsAndAnimations(combinedForChildren, futureCombinedForChildren, time);
++        hasRunningAnimations |= child->computeTransformsAndAnimations(combinedForChildren, futureCombinedForChildren, time, hasHolePunchVideo);
+         m_shouldBlend |= !!child->m_blendMode;
+     }
+ 
+@@ -562,7 +564,8 @@
+ bool SkiaCompositingLayer::paint(SkCanvas& canvas, std::optional<Damage>& frameDamage, const std::optional<Damage>& priorTargetDamage, std::optional<SkColor> clearColor)
+ {
+     // Both walks below assume the animations have been applied and the transforms computed.
+-    bool hasRunningAnimations = computeTransformsAndAnimations({ }, { }, MonotonicTime::now());
++    bool hasHolePunchVideo = false;
++    bool hasRunningAnimations = computeTransformsAndAnimations({ }, { }, MonotonicTime::now(), hasHolePunchVideo);
+ 
+ #if ENABLE(DAMAGE_TRACKING)
+     // Collect the damage in a walk of its own first, so it is complete before the walk that draws. Each
+@@ -627,6 +630,7 @@
+         }
+ 
+         PaintContext context;
++        context.hasHolePunchVideo = hasHolePunchVideo;
+         context.compositingDamageRegion = WTF::move(damageRegion);
+ 
+         recursivePaint(canvas, context);
+@@ -1195,6 +1199,9 @@
+     }
+ #endif
+ 
++    if (const auto* damageRegion = context.surfaceCullingDamageRegion(); damageRegion && !damageRegion->intersects(SkRect::Make(surfaceRect)))
++        return;
++
+     auto* grContext = PlatformDisplay::sharedDisplay().skiaGrContext();
+     auto imageInfo = SkImageInfo::Make(surfaceRect.width(), surfaceRect.height(), kRGBA_8888_SkColorType, kPremul_SkAlphaType, SkColorSpace::MakeSRGB());
+     auto surface = SkSurfaces::RenderTarget(grContext, skgpu::Budgeted::kNo, imageInfo, 0, kTopLeft_GrSurfaceOrigin, nullptr);
+@@ -1389,19 +1396,33 @@
+     if (outputRect.isEmpty())
+         return;
+ 
++    auto outputToDevice = SkM44::Translate(surfaceRect.x(), surfaceRect.y());
++    if (!deviceAlignedTransform) {
++        outputToDevice = canvas.getLocalToDevice() * SkM44(layerTransform);
++        outputToDevice.preScale(1 / scale.width(), 1 / scale.height());
++        outputToDevice.preTranslate(surfaceRect.x(), surfaceRect.y());
++    }
++
++    if (const auto* damageRegion = context.surfaceCullingDamageRegion()) {
++        auto deviceBounds = SkRect::Make(canvas.getDeviceClipBounds());
++        const auto matrix = outputToDevice.asM33();
++        // Keep the device clip as the bound if the output could cross the camera plane.
++        if (!matrix.hasPerspective()) {
++            auto mappedOutput = matrix.mapRect(SkRect::Make(outputRect));
++            // Allow one device pixel for antialiasing at the edge of the final image.
++            if (mappedOutput.isFinite() && !deviceBounds.intersect(mappedOutput.makeOutset(1, 1)))
++                return;
++        }
++        if (!damageRegion->intersects(deviceBounds))
++            return;
++    }
++
+     auto drawFiltered = [&](const FilteredImage& filtered) {
+         SkAutoCanvasRestore autoRestore(&canvas, true);
+ 
+         if (const auto* damageRegion = context.damageRegionOrNull())
+             damageRegion->clipCanvasInDeviceSpace(canvas);
+-
+-        if (deviceAlignedTransform)
+-            canvas.setMatrix(SkM44::Translate(surfaceRect.x(), surfaceRect.y()));
+-        else {
+-            canvas.concat(SkM44(layerTransform));
+-            canvas.scale(1 / scale.width(), 1 / scale.height());
+-            canvas.translate(surfaceRect.x(), surfaceRect.y());
+-        }
++        canvas.setMatrix(outputToDevice);
+ 
+         SkPaint paint(layerPaint);
+         paint.setImageFilter(nullptr);
+diff --git a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+--- a/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
++++ b/Source/WebCore/platform/graphics/skia/SkiaCompositingLayer.h
+@@ -150,7 +150,7 @@
+     FloatRect paintedLayerRect() const;
+     Ref<SkiaCompositingLayer> backdropRoot();
+ 
+-    bool computeTransformsAndAnimations(const TransformationMatrix& parentTransform, const TransformationMatrix& futureParentTransform, MonotonicTime);
++    bool computeTransformsAndAnimations(const TransformationMatrix& parentTransform, const TransformationMatrix& futureParentTransform, MonotonicTime, bool& hasHolePunchVideo);
+ 
+ #if ENABLE(DAMAGE_TRACKING)
+     // Where every layer that has painted last frame and where it is painting now, keyed by an identifier
+@@ -209,6 +209,12 @@
+ #endif
+         std::optional<SkiaDamageRegion> compositingDamageRegion;
+         const SkiaDamageRegion* damageRegionOrNull() const { return compositingDamageRegion ? &*compositingDamageRegion : nullptr; }
++
++        // Painting a hole-punch buffer also positions the external video plane. A backdrop can paint
++        // another subtree, so keep all surface paints when the tree contains one of these buffers.
++        const SkiaDamageRegion* surfaceCullingDamageRegion() const { return hasHolePunchVideo ? nullptr : damageRegionOrNull(); }
++
++        bool hasHolePunchVideo { false };
+         float opacity { 1 };
+         std::optional<SkBlendMode> blendMode;
+         sk_sp<SkColorFilter> colorFilter;

@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Inside a fresh Arch Linux ARM container (ci/test-installed starts it): a
+# tablet's repositories, the packages of this push it needs ahead of them
+# (/local), the built package installed from /out, then its own test.
+set -euo pipefail
+package=$1
+: "${ORCHARD_ARCH:?}" "${ORCHARD_SERVER_BASE:?}"
+bash /repo/ci/prepare-pacman
+bash /repo/ci/tablet-repos /etc/pacman.conf "$ORCHARD_ARCH" "$ORCHARD_SERVER_BASE" --trust
+shopt -s nullglob
+local_packages=(/local/*.pkg.tar.zst)
+built=(/out/"$package"-[0-9]*.pkg.tar.zst)
+shopt -u nullglob
+if (( ${#local_packages[@]} )); then
+  mkdir /tmp/local
+  cp "${local_packages[@]}" /tmp/local/
+  repo-add -q /tmp/local/orchard-local.db.tar.gz /tmp/local/*.pkg.tar.zst
+  sed -i "/^\[orchard\]/i [orchard-local]\nSigLevel = Optional TrustAll\nServer = file:///tmp/local\n" /etc/pacman.conf
+fi
+(( ${#built[@]} == 1 )) || { echo "container-test-installed: ${#built[@]} packages of $package in /out" >&2; exit 1; }
+pacman -Sy
+pacman -U --noconfirm "${built[0]}"
+bash "/repo/packages/$package/tests/installed"
