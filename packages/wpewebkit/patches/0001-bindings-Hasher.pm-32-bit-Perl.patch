@@ -1,0 +1,182 @@
+From: Orchard <noreply@orchardlinux.invalid>
+Subject: [PATCH] [WebCore] Hasher.pm: fall back to bigint on Perls without 64-bit integers
+
+Since 04f3239284c0 ("Optimize IDL bindings generation scripts for faster
+build times", https://bugs.webkit.org/show_bug.cgi?id=312673) Hasher.pm uses
+'use integer' and assumes 64-bit wrapping arithmetic. On a Perl built without
+64-bit integers (ivsize == 4, e.g. Arch Linux ARM armv7h perl 5.44.0) that
+arithmetic wraps at 32 bits and GenerateHashValue() returns 0xff800000 for
+almost every key. CodeGeneratorJS then puts every static property of a table
+into one chain from slot 0, while the runtime looks names up by the real WTF
+hash. Lazy static properties of global objects (window.setTimeout, location,
+navigator, fetch, every interface constructor, ...) are enumerable but are
+never found, so they read as undefined / throw ReferenceError.
+
+Keep the native fast path when $Config{ivsize} >= 8 and use an
+arbitrary-precision rapidhash (same algorithm as JavaScriptCore's
+create_hash_table, which uses 'use bigint') otherwise. Output is identical to
+the native path on a 64-bit Perl (checked on 408 keys of length 1..129 against
+64-bit Perl, the 'use bigint' path and yarr/hasher.py), and
+generate-bindings.pl on armv7h Perl 5.44 now emits byte-identical
+JS*.cpp to 64-bit Perl for a [Global] test interface).
+
+Applies to wpewebkit 2.54.x, webkitgtk 2.54.x and main (Hasher.pm blob
+85bac74808c6ce0923860096e0c6296e376b59ab).
+
+diff -ru a/Source/WebCore/bindings/scripts/Hasher.pm b/Source/WebCore/bindings/scripts/Hasher.pm
+--- a/Source/WebCore/bindings/scripts/Hasher.pm	2026-12-07 17:50:40
++++ b/Source/WebCore/bindings/scripts/Hasher.pm	2026-12-07 18:00:43
+@@ -27,9 +27,18 @@
+ package Hasher;
+ 
+ use strict;
++use Config;
+ use integer;
+ 
+-# Performance: 'use integer' gives native 64-bit wrapping arithmetic, which is
++# Performance: 'use integer' gives native 64-bit wrapping arithmetic on Perls
++# built with 64-bit integers (ivsize == 8). On 32-bit Perls without
++# use64bitint (ivsize == 4, e.g. Arch Linux ARM armv7h) 'use integer' wraps at
++# 32 bits and every hash collapses to the same value, so the generated
++# CompactHashIndex no longer matches WTF's runtime hash and lazy static
++# property lookups (e.g. window.setTimeout) fail. GenerateHashValue therefore
++# falls back to the arbitrary-precision implementation in Hasher::BigInt there.
++#
++# Original note: 'use integer' gives native 64-bit wrapping arithmetic, which is
+ # vastly faster than the previous 'use bigint' (Math::BigInt arbitrary precision).
+ # Caveat: '>>' becomes arithmetic (sign-extending) shift under 'use integer',
+ # so we mask with & $mask32 after >> 32 to get correct unsigned upper-32-bit extraction.
+@@ -117,7 +126,7 @@
+         | ord(substr($str, $i + $k - 1, 1));
+ }
+ 
+-sub GenerateHashValue($) {
++sub _GenerateHashValueNative($) {
+     my ($string) = @_;
+ 
+     # https://github.com/Nicoshev/rapidhash
+@@ -168,6 +177,124 @@
+ 
+     ($a, $b) = rapid_mul128($a, $b);
+     return maskTop8BitsAndAvoidZero(rapid_mix($a ^ $secret[0] ^ $len, $b ^ $secret[1]) & $mask32);
++}
++
++sub GenerateHashValue($) {
++    my ($string) = @_;
++    return _GenerateHashValueNative($string) if $Config{ivsize} >= 8;
++    return Hasher::BigInt::GenerateHashValue($string);
++}
++
++package Hasher::BigInt;
++
++# Arbitrary-precision rapidhash for Perls without 64-bit integers. Same
++# algorithm as Source/JavaScriptCore/create_hash_table, which uses 'use bigint'.
++{
++    no integer;
++    use bigint;
++
++    my $mask32 = 0xFFFFFFFF;
++    my $mask64 = 0xFFFFFFFFFFFFFFFF;
++    my @secret = ( 3257665815644502181, 10067880064238660809, 5418857496715711651 );
++
++    sub _add64($$) { return ($_[0] + $_[1]) & $mask64; }
++    sub _mul64($$) { return ($_[0] * $_[1]) & $mask64; }
++
++    sub _mul128($$) {
++        my ($A, $B) = @_;
++        my $ha = $A >> 32;
++        my $hb = $B >> 32;
++        my $la = $A & $mask32;
++        my $lb = $B & $mask32;
++        my $rh = _mul64($ha, $hb);
++        my $rm0 = _mul64($ha, $lb);
++        my $rm1 = _mul64($hb, $la);
++        my $rl = _mul64($la, $lb);
++        my $t = _add64($rl, ($rm0 << 32) & $mask64);
++        my $c = ($t < $rl) ? 1 : 0;
++        my $lo = _add64($t, ($rm1 << 32) & $mask64);
++        $c += ($lo < $t) ? 1 : 0;
++        my $hi = _add64($rh, _add64($rm0 >> 32, _add64($rm1 >> 32, $c)));
++        return ($lo, $hi);
++    }
++
++    sub _mix($$) {
++        my ($A, $B) = _mul128($_[0], $_[1]);
++        return $A ^ $B;
++    }
++
++    sub _byte($$) { return 0 + ord(substr($_[0], $_[1], 1)); }
++
++    sub _read64($$) {
++        my ($str, $i) = @_;
++        my $v = 0;
++        $v |= _byte($str, $i + $_) << (8 * $_) for (0 .. 7);
++        return $v;
++    }
++
++    sub _read32($$) {
++        my ($str, $i) = @_;
++        my $v = 0;
++        $v |= _byte($str, $i + $_) << (8 * $_) for (0 .. 3);
++        return $v;
++    }
++
++    sub _readSmall($$$) {
++        my ($str, $i, $k) = @_;
++        return (_byte($str, $i) << 56) | (_byte($str, $i + ($k >> 1)) << 32) | _byte($str, $i + $k - 1);
++    }
++
++    sub GenerateHashValue($) {
++        my ($string) = @_;
++        my $len = length($string);
++
++        my $seed = _mix(0 ^ $secret[0], $secret[1]) ^ $len;
++        my $a = 0;
++        my $b = 0;
++
++        if ($len <= 16) {
++            if ($len >= 4) {
++                my $delta = ($len >= 8) ? 4 : 0;
++                $a = (_read32($string, 0) << 32) | _read32($string, $len - 4);
++                $b = (_read32($string, $delta) << 32) | _read32($string, $len - 4 - $delta);
++            } elsif ($len > 0) {
++                $a = _readSmall($string, 0, $len);
++            }
++        } else {
++            my $i = $len;
++            my $off = 0;
++            if ($i > 48) {
++                my $see1 = $seed;
++                my $see2 = $seed;
++                do {
++                    $seed = _mix(_read64($string, $off) ^ $secret[0], _read64($string, $off + 8) ^ $seed);
++                    $see1 = _mix(_read64($string, $off + 16) ^ $secret[1], _read64($string, $off + 24) ^ $see1);
++                    $see2 = _mix(_read64($string, $off + 32) ^ $secret[2], _read64($string, $off + 40) ^ $see2);
++                    $off += 48;
++                    $i -= 48;
++                } while ($i >= 48);
++                $seed ^= $see1 ^ $see2;
++            }
++            if ($i > 16) {
++                $seed = _mix(_read64($string, $off) ^ $secret[2], _read64($string, $off + 8) ^ $seed ^ $secret[1]);
++                if ($i > 32) {
++                    $seed = _mix(_read64($string, $off + 16) ^ $secret[2], _read64($string, $off + 24) ^ $seed);
++                }
++            }
++            $a = _read64($string, $off + $i - 16);
++            $b = _read64($string, $off + $i - 8);
++        }
++        $a ^= $secret[1];
++        $b ^= $seed;
++
++        ($a, $b) = _mul128($a, $b);
++        my $value = _mix($a ^ $secret[0] ^ $len, $b ^ $secret[1]) & $mask32;
++        $value &= 0xffffff;
++        $value = (0x80000000 >> 8) if ($value == 0);
++
++        # Return a plain Perl number, not a Math::BigInt object.
++        return ref($value) ? $value->numify() : $value;
++    }
+ }
+ 
+ 1;

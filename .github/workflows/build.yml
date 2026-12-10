@@ -22,6 +22,8 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       any: ${{ steps.plan.outputs.any }}
+      matrix2: ${{ steps.plan.outputs.matrix2 }}
+      any2: ${{ steps.plan.outputs.any2 }}
       publish: ${{ steps.plan.outputs.publish }}
       targets: ${{ steps.plan.outputs.targets }}
     steps:
@@ -44,10 +46,18 @@ jobs:
     runs-on: ubuntu-24.04-arm
     # 90 minutes, longer for the few packages that need it (tools/pkgrepo TIMEOUTS).
     timeout-minutes: ${{ matrix.timeout }}
-    steps:
+    steps: &build-steps
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      # Second round only: the packages of this push that this one needs
+      # (tools/pkgrepo stages), built in the first round, ahead of [orchard].
+      - uses: actions/download-artifact@v4
+        if: matrix.artifacts
+        with:
+          pattern: ${{ matrix.artifacts }}
+          path: local
+          merge-multiple: true
       # The compiler cache of the package's last build: only what changed in
       # its source compiles again.
       - uses: actions/cache/restore@v4
@@ -60,10 +70,12 @@ jobs:
       - name: Build
         env:
           CCACHE: ${{ matrix.ccache && '1' || '' }}
+          NATIVE_CLANG: ${{ matrix.native_clang && '1' || '' }}
           BASE: ${{ matrix.base }}
           PACKAGE: ${{ matrix.package }}
           ARCH: ${{ matrix.arch }}
           VERSION: ${{ matrix.version }}
+          LOCAL_REPO: ${{ matrix.artifacts && 'local' || '' }}
           # Not set yet: apk packages are signed with a key made per build until it exists (docs/signing.md).
           ORCHARD_APK_KEY: ${{ secrets.ORCHARD_APK_KEY }}
         run: ci/build-package "$BASE" "$PACKAGE" "$ARCH" "$VERSION"
@@ -72,6 +84,15 @@ jobs:
         with:
           path: .ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
+      # A package's own test of itself installed (packages/NAME/tests/installed),
+      # in a fresh container of a tablet's repositories.
+      - name: Test it installed
+        if: matrix.base == 'arch' && hashFiles(format('packages/{0}/tests/installed', matrix.package)) != ''
+        env:
+          PACKAGE: ${{ matrix.package }}
+          ARCH: ${{ matrix.arch }}
+          LOCAL_REPO: ${{ matrix.artifacts && 'local' || '' }}
+        run: ci/test-installed "$PACKAGE" "$ARCH"
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.base }}-${{ matrix.arch }}-${{ matrix.package }}
@@ -81,9 +102,22 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 2
+  # The packages that need another package of the same push (wpewebkit on
+  # aarch64 needs wgpu-native): built after the first round, against its
+  # packages. The same steps.
+  build-dependents:
+    needs: [plan, build]
+    if: ${{ !cancelled() && needs.plan.outputs.any2 == 'true' }}
+    name: ${{ matrix.package }} (${{ matrix.base }} ${{ matrix.arch }}, after ${{ matrix.needs || 'the first round' }})
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix2) }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: ${{ matrix.timeout }}
+    steps: *build-steps
   publish:
     # What built is published even when another package failed.
-    needs: [plan, build]
+    needs: [plan, build, build-dependents]
     if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15

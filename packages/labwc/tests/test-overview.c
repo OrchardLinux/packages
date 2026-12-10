@@ -49,6 +49,42 @@ int main(void)
     assert(overview_swipe_settle(0.6, 0.1) == 1);
     assert(overview_swipe_settle(0.4, 0.0) == 0);
 
+    /* A finger's speed: its last 50 ms, from the samples as they are. */
+    struct overview_velocity v;
+    overview_velocity_reset(&v);
+    assert(overview_velocity_get(&v) == 0);
+    overview_velocity_add(&v, 500, 1000);
+    assert(overview_velocity_get(&v) == 0);               /* one sample: none */
+    /* A flick of two events reads its whole speed: 40 px in 16 ms up. */
+    overview_velocity_add(&v, 480, 1008);
+    overview_velocity_add(&v, 460, 1016);
+    assert(overview_velocity_get(&v) == -2500);
+    assert(overview_velocity_last_time(&v) == 1016);
+    /* Slow at first, fast at the end: only the last 50 ms count. */
+    overview_velocity_reset(&v);
+    for (int i = 0; i <= 20; i++) {
+        overview_velocity_add(&v, 500 - i, 1000 + i * 10);  /* 100 px/s */
+    }
+    for (int i = 1; i <= 5; i++) {
+        overview_velocity_add(&v, 480 - i * 10, 1200 + i * 10); /* 1000 px/s */
+    }
+    assert(overview_velocity_get(&v) == -1000);
+    /* A pause before the last event: the step across it. */
+    overview_velocity_reset(&v);
+    overview_velocity_add(&v, 500, 1000);
+    overview_velocity_add(&v, 490, 1100);
+    assert(overview_velocity_get(&v) == -100);
+    /* Two events at the same moment: still a speed. */
+    overview_velocity_add(&v, 480, 1100);
+    assert(overview_velocity_get(&v) == -200);
+
+    /* A lifted card let go: a flick closes it, as does a quarter up. */
+    assert(overview_lift_closes(9, 400, 301));           /* flick, 9 px */
+    assert(!overview_lift_closes(8, 400, 1000));         /* hardly left its place */
+    assert(!overview_lift_closes(50, 400, 299));         /* too slow, too low */
+    assert(overview_lift_closes(101, 400, 0));           /* past a quarter */
+    assert(!overview_lift_closes(100, 400, -500));       /* coming back down */
+
     /* Choosing a window: only one off the screen, or nearly, comes back. */
     struct overview_rect area = {0, 38, 1024, 730}, win = {200, 200, 600, 400};
     assert(overview_rect_reachable(win, area));                  /* fully on: stays */

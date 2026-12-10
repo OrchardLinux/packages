@@ -1,0 +1,1688 @@
+From 89365cb7f8af82540dd48884296b943ef0334c0e Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 21:08:38 +0100
+Subject: [PATCH] WebCore: implement WebGPU graphics with wgpu-native
+
+---
+ .../wgpu/WebGPUWgpuExternalTexture.cpp        |  32 ++
+ .../wgpu/WebGPUWgpuExternalTexture.h          |  33 ++
+ .../wgpu/WebGPUWgpuRenderBundle.cpp           |  21 +
+ .../wgpu/WebGPUWgpuRenderBundle.h             |  37 ++
+ .../wgpu/WebGPUWgpuRenderBundleEncoder.cpp    | 213 ++++++++++
+ .../wgpu/WebGPUWgpuRenderBundleEncoder.h      |  54 +++
+ .../wgpu/WebGPUWgpuRenderPassEncoder.cpp      | 379 ++++++++++++++++++
+ .../wgpu/WebGPUWgpuRenderPassEncoder.h        |  62 +++
+ .../wgpu/WebGPUWgpuRenderPipeline.cpp         | 259 ++++++++++++
+ .../wgpu/WebGPUWgpuRenderPipeline.h           |  40 ++
+ .../Implementation/wgpu/WebGPUWgpuSampler.cpp |  41 ++
+ .../Implementation/wgpu/WebGPUWgpuSampler.h   |  37 ++
+ .../Implementation/wgpu/WebGPUWgpuTexture.cpp | 118 ++++++
+ .../Implementation/wgpu/WebGPUWgpuTexture.h   |  43 ++
+ .../wgpu/WebGPUWgpuTextureView.cpp            |  28 ++
+ .../wgpu/WebGPUWgpuTextureView.h              |  33 ++
+ .../Implementation/wgpu/WebGPUWgpuXRStubs.cpp |  32 ++
+ .../Implementation/wgpu/WebGPUWgpuXRStubs.h   |  71 ++++
+ 18 files changed, 1533 insertions(+)
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.h
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.cpp
+ create mode 100644 Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.h
+
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.cpp
+new file mode 100644
+index 0000000..a3fa585
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.cpp
+@@ -0,0 +1,32 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuExternalTexture.h"
++#include "WebGPUExternalTextureDescriptor.h"
++#include "WebGPUWgpuDevice.h"
++#include <mutex>
++#include <wtf/Logging.h>
++
++namespace WebCore::WebGPU {
++
++Ref<ExternalTextureWgpu> ExternalTextureWgpu::create(DeviceWgpu& device, const ExternalTextureDescriptor& descriptor)
++{
++    static std::once_flag once;
++    std::call_once(once, [] {
++        WTFLogAlways("WebGPU external texture import is unavailable on WPE");
++    });
++    device.injectValidationError("External texture import is unavailable"_s);
++    auto texture = adoptRef(*new ExternalTextureWgpu);
++    texture->setLabel(String(descriptor.label));
++    return texture;
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.h
+new file mode 100644
+index 0000000..524f363
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuExternalTexture.h
+@@ -0,0 +1,33 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUExternalTexture.h"
++#include "WebGPUWgpuProcs.h"
++
++namespace WebCore::WebGPU {
++
++class DeviceWgpu;
++struct ExternalTextureDescriptor;
++
++class ExternalTextureWgpu final : public ExternalTexture {
++public:
++    static Ref<ExternalTextureWgpu> create(DeviceWgpu&, const ExternalTextureDescriptor&);
++    WGPUExternalTexture handle() const { return nullptr; }
++    bool isValid() const { return false; }
++
++private:
++    ExternalTextureWgpu() = default;
++    void destroy() final { }
++    void undestroy() final { }
++    void setLabelInternal(const String&) final { }
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.cpp
+new file mode 100644
+index 0000000..237b277
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.cpp
+@@ -0,0 +1,21 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuRenderBundle.h"
++
++namespace WebCore::WebGPU {
++
++Ref<RenderBundleWgpu> RenderBundleWgpu::create(WGPURenderBundle handle, uint64_t drawCount)
++{
++    return adoptRef(*new RenderBundleWgpu(handle, drawCount));
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.h
+new file mode 100644
+index 0000000..8502613
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundle.h
+@@ -0,0 +1,37 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPURenderBundle.h"
++#include "WebGPUWgpuPtr.h"
++
++namespace WebCore::WebGPU {
++
++class RenderBundleWgpu final : public RenderBundle {
++public:
++    static Ref<RenderBundleWgpu> create(WGPURenderBundle, uint64_t drawCount);
++    uint64_t drawCount() const { return m_drawCount; }
++    WGPURenderBundle handle() const { return m_handle.get(); }
++    bool isValid() const { return handle(); }
++
++private:
++    RenderBundleWgpu(WGPURenderBundle handle, uint64_t drawCount)
++        : m_handle(handle)
++        , m_drawCount(drawCount)
++    {
++    }
++
++    void setLabelInternal(const String&) final { }
++
++    WgpuPtr<WGPURenderBundle> m_handle;
++    const uint64_t m_drawCount;
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.cpp
+new file mode 100644
+index 0000000..a38b2d5
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.cpp
+@@ -0,0 +1,213 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuRenderBundleEncoder.h"
++#include "WebGPURenderBundleEncoderDescriptor.h"
++#include "WebGPUWgpuBindGroup.h"
++#include "WebGPUWgpuBuffer.h"
++#include "WebGPUWgpuConvert.h"
++#include "WebGPUWgpuDevice.h"
++#include "WebGPUWgpuRenderBundle.h"
++#include "WebGPUWgpuRenderPipeline.h"
++
++namespace WebCore::WebGPU {
++
++Ref<RenderBundleEncoderWgpu> RenderBundleEncoderWgpu::create(DeviceWgpu& device, const RenderBundleEncoderDescriptor& descriptor)
++{
++    auto label = descriptor.label.utf8();
++    auto formats = descriptor.colorFormats.map([](const auto& format) {
++        return format ? ConvertToWgpu::convert(*format) : WGPUTextureFormat_Undefined;
++    });
++    WGPURenderBundleEncoderDescriptor native = WGPU_RENDER_BUNDLE_ENCODER_DESCRIPTOR_INIT;
++    native.label = toWgpuStringView(label);
++    native.colorFormatCount = formats.size();
++    native.colorFormats = formats.span().data();
++    if (descriptor.depthStencilFormat)
++        native.depthStencilFormat = ConvertToWgpu::convert(*descriptor.depthStencilFormat);
++    native.sampleCount = descriptor.sampleCount;
++    native.depthReadOnly = descriptor.depthReadOnly;
++    native.stencilReadOnly = descriptor.stencilReadOnly;
++
++    auto handle = device.handle() ? WgpuProcs::singleton().wgpuDeviceCreateRenderBundleEncoder(device.handle(), &native) : nullptr;
++    auto encoder = adoptRef(*new RenderBundleEncoderWgpu(handle, device));
++    encoder->setLabel(String(descriptor.label));
++    return encoder;
++}
++
++RenderBundleEncoderWgpu::RenderBundleEncoderWgpu(WGPURenderBundleEncoder handle, DeviceWgpu& device)
++    : m_handle(handle)
++    , m_device(device)
++{
++}
++
++RenderBundleEncoderWgpu::~RenderBundleEncoderWgpu() = default;
++
++void RenderBundleEncoderWgpu::fail(String&& error)
++{
++    m_device->injectValidationError(WTF::move(error));
++    m_invalid = true;
++}
++
++bool RenderBundleEncoderWgpu::canRecord()
++{
++    if (m_finished) {
++        fail("Render bundle encoder has finished"_s);
++        return false;
++    }
++    return isValid();
++}
++
++void RenderBundleEncoderWgpu::setPipeline(const RenderPipeline& pipeline)
++{
++    if (!canRecord())
++        return;
++    auto& native = static_cast<const RenderPipelineWgpu&>(pipeline);
++    if (!native.isValid()) {
++        fail("Invalid render pipeline"_s);
++        return;
++    }
++    WgpuProcs::singleton().wgpuRenderBundleEncoderSetPipeline(handle(), native.handle());
++}
++
++void RenderBundleEncoderWgpu::setIndexBuffer(const Buffer& buffer, IndexFormat format, Size64 offset, std::optional<Size64> size)
++{
++    if (!canRecord())
++        return;
++    auto& native = static_cast<const BufferWgpu&>(buffer);
++    if (!native.isValid() || size == 0 || size == WGPU_WHOLE_SIZE) {
++        fail("Unsupported index buffer binding or size"_s);
++        return;
++    }
++    WgpuProcs::singleton().wgpuRenderBundleEncoderSetIndexBuffer(handle(), native.handle(), ConvertToWgpu::convert(format), offset, size.value_or(WGPU_WHOLE_SIZE));
++}
++
++void RenderBundleEncoderWgpu::setVertexBuffer(Index32 slot, const Buffer* buffer, Size64 offset, std::optional<Size64> size)
++{
++    if (!canRecord())
++        return;
++    auto* native = static_cast<const BufferWgpu*>(buffer);
++    if (!native || !native->isValid() || size == 0 || size == WGPU_WHOLE_SIZE) {
++        fail("Unsupported vertex buffer binding or size"_s);
++        return;
++    }
++    WgpuProcs::singleton().wgpuRenderBundleEncoderSetVertexBuffer(handle(), slot, native->handle(), offset, size.value_or(WGPU_WHOLE_SIZE));
++}
++
++void RenderBundleEncoderWgpu::draw(Size32 vertexCount, Size32 instanceCount, Size32 firstVertex, Size32 firstInstance)
++{
++    if (!canRecord())
++        return;
++    ++m_drawCount;
++    WgpuProcs::singleton().wgpuRenderBundleEncoderDraw(handle(), vertexCount, instanceCount, firstVertex, firstInstance);
++}
++
++void RenderBundleEncoderWgpu::drawIndexed(Size32 indexCount, Size32 instanceCount, Size32 firstIndex, SignedOffset32 baseVertex, Size32 firstInstance)
++{
++    if (!canRecord())
++        return;
++    ++m_drawCount;
++    WgpuProcs::singleton().wgpuRenderBundleEncoderDrawIndexed(handle(), indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
++}
++
++void RenderBundleEncoderWgpu::drawIndirect(const Buffer& indirectBuffer, Size64 indirectOffset)
++{
++    if (!canRecord())
++        return;
++    auto& native = static_cast<const BufferWgpu&>(indirectBuffer);
++    if (!native.isValid()) {
++        fail("Invalid indirect draw buffer"_s);
++        return;
++    }
++    ++m_drawCount;
++    WgpuProcs::singleton().wgpuRenderBundleEncoderDrawIndirect(handle(), native.handle(), indirectOffset);
++}
++
++void RenderBundleEncoderWgpu::drawIndexedIndirect(const Buffer& indirectBuffer, Size64 indirectOffset)
++{
++    if (!canRecord())
++        return;
++    auto& native = static_cast<const BufferWgpu&>(indirectBuffer);
++    if (!native.isValid()) {
++        fail("Invalid indirect draw buffer"_s);
++        return;
++    }
++    ++m_drawCount;
++    WgpuProcs::singleton().wgpuRenderBundleEncoderDrawIndexedIndirect(handle(), native.handle(), indirectOffset);
++}
++
++void RenderBundleEncoderWgpu::setBindGroup(Index32 index, const BindGroup* group, std::optional<Vector<BufferDynamicOffset>>&& offsets)
++{
++    auto values = offsets ? offsets->span() : std::span<BufferDynamicOffset> { };
++    setBindGroup(index, group, values, 0, values.size());
++}
++
++void RenderBundleEncoderWgpu::setBindGroup(Index32 index, const BindGroup* group, std::span<const uint32_t> offsets, Size64 start, Size32 length)
++{
++    if (!canRecord())
++        return;
++    if (start > offsets.size() || length > offsets.size() - start) {
++        fail("Dynamic offset range is out of bounds"_s);
++        return;
++    }
++    auto* native = static_cast<const BindGroupWgpu*>(group);
++    if (native && !native->isValid()) {
++        fail("Invalid bind group"_s);
++        return;
++    }
++    auto values = offsets.subspan(static_cast<size_t>(start), length);
++    WgpuProcs::singleton().wgpuRenderBundleEncoderSetBindGroup(handle(), index, native ? native->handle() : nullptr, values.size(), values.data());
++}
++
++void RenderBundleEncoderWgpu::pushDebugGroup(String&& label)
++{
++    if (!canRecord())
++        return;
++    ++m_debugGroupDepth;
++    WgpuProcs::singleton().wgpuRenderBundleEncoderPushDebugGroup(handle(), toWgpuStringView(label.utf8()));
++}
++
++void RenderBundleEncoderWgpu::insertDebugMarker(String&& label)
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderBundleEncoderInsertDebugMarker(handle(), toWgpuStringView(label.utf8()));
++}
++
++void RenderBundleEncoderWgpu::popDebugGroup()
++{
++    if (!canRecord())
++        return;
++    if (!m_debugGroupDepth) {
++        fail("Render bundle debug group stack is empty"_s);
++        return;
++    }
++    --m_debugGroupDepth;
++    WgpuProcs::singleton().wgpuRenderBundleEncoderPopDebugGroup(handle());
++}
++
++RefPtr<RenderBundle> RenderBundleEncoderWgpu::finish(const RenderBundleDescriptor& descriptor)
++{
++    WGPURenderBundle handle = nullptr;
++    if (!isValid() || m_debugGroupDepth)
++        fail("Cannot finish an invalid, finished or unbalanced render bundle encoder"_s);
++    else {
++        auto label = descriptor.label.utf8();
++        WGPURenderBundleDescriptor native = WGPU_RENDER_BUNDLE_DESCRIPTOR_INIT;
++        native.label = toWgpuStringView(label);
++        handle = WgpuProcs::singleton().wgpuRenderBundleEncoderFinish(this->handle(), &native);
++    }
++    m_finished = true;
++    auto bundle = RenderBundleWgpu::create(handle, m_drawCount);
++    bundle->setLabel(String(descriptor.label));
++    return bundle;
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.h
+new file mode 100644
+index 0000000..a1f3f89
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderBundleEncoder.h
+@@ -0,0 +1,54 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPURenderBundleEncoder.h"
++#include "WebGPUWgpuPtr.h"
++
++namespace WebCore::WebGPU {
++
++class DeviceWgpu;
++struct RenderBundleEncoderDescriptor;
++
++class RenderBundleEncoderWgpu final : public RenderBundleEncoder {
++public:
++    static Ref<RenderBundleEncoderWgpu> create(DeviceWgpu&, const RenderBundleEncoderDescriptor&);
++    ~RenderBundleEncoderWgpu();
++    WGPURenderBundleEncoder handle() const { return m_handle.get(); }
++    bool isValid() const { return handle() && !m_invalid && !m_finished; }
++
++private:
++    RenderBundleEncoderWgpu(WGPURenderBundleEncoder, DeviceWgpu&);
++    void fail(String&&);
++    bool canRecord();
++    void setPipeline(const RenderPipeline&) final;
++    void setIndexBuffer(const Buffer&, IndexFormat, Size64 offset, std::optional<Size64>) final;
++    void setVertexBuffer(Index32 slot, const Buffer*, Size64 offset, std::optional<Size64>) final;
++    void draw(Size32 vertexCount, Size32 instanceCount, Size32 firstVertex, Size32 firstInstance) final;
++    void drawIndexed(Size32 indexCount, Size32 instanceCount, Size32 firstIndex, SignedOffset32 baseVertex, Size32 firstInstance) final;
++    void drawIndirect(const Buffer& indirectBuffer, Size64 indirectOffset) final;
++    void drawIndexedIndirect(const Buffer& indirectBuffer, Size64 indirectOffset) final;
++    void setBindGroup(Index32, const BindGroup*, std::optional<Vector<BufferDynamicOffset>>&& dynamicOffsets) final;
++    void setBindGroup(Index32, const BindGroup*, std::span<const uint32_t> dynamicOffsetsArrayBuffer, Size64 dynamicOffsetsDataStart, Size32 dynamicOffsetsDataLength) final;
++    void pushDebugGroup(String&& groupLabel) final;
++    void popDebugGroup() final;
++    void insertDebugMarker(String&& markerLabel) final;
++    RefPtr<RenderBundle> finish(const RenderBundleDescriptor&) final;
++    void setLabelInternal(const String&) final { }
++
++    WgpuPtr<WGPURenderBundleEncoder> m_handle;
++    const Ref<DeviceWgpu> m_device;
++    bool m_invalid { false };
++    uint64_t m_drawCount { 0 };
++    uint64_t m_debugGroupDepth { 0 };
++    bool m_finished { false };
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.cpp
+new file mode 100644
+index 0000000..e41b9a6
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.cpp
+@@ -0,0 +1,379 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuRenderPassEncoder.h"
++#include "WebGPURenderPassDescriptor.h"
++#include "WebGPUWgpuBindGroup.h"
++#include "WebGPUWgpuBuffer.h"
++#include "WebGPUWgpuCommandEncoder.h"
++#include "WebGPUWgpuConvert.h"
++#include "WebGPUWgpuDevice.h"
++#include "WebGPUWgpuQuerySet.h"
++#include "WebGPUWgpuRenderBundle.h"
++#include "WebGPUWgpuRenderPipeline.h"
++#include "WebGPUWgpuTextureView.h"
++
++namespace WebCore::WebGPU {
++
++static std::optional<WGPUColor> convertColor(const Color& color)
++{
++    return WTF::switchOn(color, [](const Vector<double>& values) -> std::optional<WGPUColor> {
++        if (values.size() != 4)
++            return std::nullopt;
++        return WGPUColor { values[0], values[1], values[2], values[3] };
++    }, [](const ColorDict& value) -> std::optional<WGPUColor> {
++        return WGPUColor { value.r, value.g, value.b, value.a };
++    });
++}
++
++Ref<RenderPassEncoderWgpu> RenderPassEncoderWgpu::create(CommandEncoderWgpu& encoder, const RenderPassDescriptor& descriptor)
++{
++    auto invalidPass = [&](String&& error) {
++        encoder.device().injectValidationError(WTF::move(error));
++        encoder.invalidate();
++        return create(nullptr);
++    };
++    if (!encoder.isValid())
++        return invalidPass("Invalid command encoder"_s);
++
++    Vector<WgpuPtr<WGPUTextureView>> implicitViews;
++    auto attachmentView = [&](Texture* texture, TextureView* view) -> WGPUTextureView {
++        if (view)
++            return static_cast<TextureViewWgpu&>(*view).handle();
++        auto* nativeTexture = static_cast<TextureWgpu*>(texture);
++        if (!nativeTexture || !nativeTexture->isValid())
++            return nullptr;
++        auto nativeView = WgpuProcs::singleton().wgpuTextureCreateView(nativeTexture->handle(), nullptr);
++        implicitViews.append(WgpuPtr<WGPUTextureView>(nativeView));
++        return nativeView;
++    };
++
++    auto label = descriptor.label.utf8();
++    WGPURenderPassDescriptor native = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
++    native.label = toWgpuStringView(label);
++    Vector<WGPURenderPassColorAttachment> colors;
++    for (const auto& attachment : descriptor.colorAttachments) {
++        WGPURenderPassColorAttachment color = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
++        if (attachment) {
++            color.view = attachmentView(attachment->texture(), attachment->textureView());
++            if (!color.view)
++                return invalidPass("Invalid color attachment"_s);
++            if (attachment->resolveTarget) {
++                color.resolveTarget = attachmentView(attachment->resolveTexture(), attachment->resolveTextureView());
++                if (!color.resolveTarget)
++                    return invalidPass("Invalid resolve target"_s);
++            }
++            if (attachment->depthSlice == WGPU_DEPTH_SLICE_UNDEFINED)
++                return invalidPass("Invalid color attachment depth slice"_s);
++            color.depthSlice = attachment->depthSlice.value_or(WGPU_DEPTH_SLICE_UNDEFINED);
++            color.loadOp = ConvertToWgpu::convert(attachment->loadOp);
++            color.storeOp = ConvertToWgpu::convert(attachment->storeOp);
++            if (attachment->clearValue) {
++                auto clear = convertColor(*attachment->clearValue);
++                if (!clear)
++                    return invalidPass("Clear color requires four components"_s);
++                color.clearValue = *clear;
++            }
++        }
++        colors.append(color);
++    }
++    native.colorAttachmentCount = colors.size();
++    native.colorAttachments = colors.span().data();
++
++    WGPURenderPassDepthStencilAttachment depth = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
++    if (const auto& attachment = descriptor.depthStencilAttachment) {
++        depth.view = attachmentView(attachment->texture(), attachment->textureView());
++        if (!depth.view)
++            return invalidPass("Invalid depth/stencil attachment"_s);
++        if (attachment->depthLoadOp)
++            depth.depthLoadOp = ConvertToWgpu::convert(*attachment->depthLoadOp);
++        if (attachment->depthStoreOp)
++            depth.depthStoreOp = ConvertToWgpu::convert(*attachment->depthStoreOp);
++        depth.depthClearValue = attachment->depthClearValue;
++        depth.depthReadOnly = attachment->depthReadOnly;
++        if (attachment->stencilLoadOp)
++            depth.stencilLoadOp = ConvertToWgpu::convert(*attachment->stencilLoadOp);
++        if (attachment->stencilStoreOp)
++            depth.stencilStoreOp = ConvertToWgpu::convert(*attachment->stencilStoreOp);
++        depth.stencilClearValue = attachment->stencilClearValue;
++        depth.stencilReadOnly = attachment->stencilReadOnly;
++        native.depthStencilAttachment = &depth;
++    }
++    if (descriptor.occlusionQuerySet) {
++        auto& queries = static_cast<QuerySetWgpu&>(*descriptor.occlusionQuerySet);
++        if (!queries.isValid())
++            return invalidPass("Invalid occlusion query set"_s);
++        native.occlusionQuerySet = queries.handle();
++    }
++    WGPUPassTimestampWrites timestamps = WGPU_PASS_TIMESTAMP_WRITES_INIT;
++    if (const auto& writes = descriptor.timestampWrites) {
++        auto* queries = static_cast<QuerySetWgpu*>(writes->querySet.get());
++        if (!queries || !queries->isValid())
++            return invalidPass("Invalid timestamp query set"_s);
++        timestamps.querySet = queries->handle();
++        timestamps.beginningOfPassWriteIndex = writes->beginningOfPassWriteIndex;
++        timestamps.endOfPassWriteIndex = writes->endOfPassWriteIndex;
++        native.timestampWrites = &timestamps;
++    }
++
++    auto handle = WgpuProcs::singleton().wgpuCommandEncoderBeginRenderPass(encoder.handle(), &native);
++    auto pass = adoptRef(*new RenderPassEncoderWgpu(handle, &encoder));
++    // v27 ignores the maxDrawCount extension. Account for bundle draws here too.
++    pass->m_remainingDraws = descriptor.maxDrawCount.value_or(50'000'000);
++    pass->setLabel(String(descriptor.label));
++    return pass;
++}
++
++Ref<RenderPassEncoderWgpu> RenderPassEncoderWgpu::create(WGPURenderPassEncoder handle)
++{
++    return adoptRef(*new RenderPassEncoderWgpu(handle, nullptr));
++}
++
++RenderPassEncoderWgpu::RenderPassEncoderWgpu(WGPURenderPassEncoder handle, CommandEncoderWgpu* encoder)
++    : m_handle(handle)
++    , m_encoder(encoder)
++{
++}
++
++RenderPassEncoderWgpu::~RenderPassEncoderWgpu() = default;
++
++void RenderPassEncoderWgpu::fail(String&& error)
++{
++    if (m_encoder && !m_invalid) {
++        m_encoder->device().injectValidationError(WTF::move(error));
++        m_encoder->invalidate();
++    }
++    m_invalid = true;
++}
++
++bool RenderPassEncoderWgpu::recordDraws(uint64_t count)
++{
++    if (count > m_remainingDraws) {
++        fail("Render pass exceeded maxDrawCount"_s);
++        return false;
++    }
++    m_remainingDraws -= count;
++    return true;
++}
++
++bool RenderPassEncoderWgpu::canRecord()
++{
++    if (m_ended) {
++        fail("Render pass has ended"_s);
++        return false;
++    }
++    return isValid();
++}
++
++void RenderPassEncoderWgpu::setPipeline(const RenderPipeline& pipeline)
++{
++    if (!canRecord())
++        return;
++    auto& native = static_cast<const RenderPipelineWgpu&>(pipeline);
++    if (!native.isValid()) {
++        fail("Invalid render pipeline"_s);
++        return;
++    }
++    WgpuProcs::singleton().wgpuRenderPassEncoderSetPipeline(handle(), native.handle());
++}
++
++void RenderPassEncoderWgpu::setIndexBuffer(const Buffer& buffer, IndexFormat format, Size64 offset, std::optional<Size64> size)
++{
++    if (!canRecord())
++        return;
++    auto& native = static_cast<const BufferWgpu&>(buffer);
++    if (!native.isValid() || size == 0 || size == WGPU_WHOLE_SIZE) {
++        fail("Unsupported index buffer binding or size"_s);
++        return;
++    }
++    WgpuProcs::singleton().wgpuRenderPassEncoderSetIndexBuffer(handle(), native.handle(), ConvertToWgpu::convert(format), offset, size.value_or(WGPU_WHOLE_SIZE));
++}
++
++void RenderPassEncoderWgpu::setVertexBuffer(Index32 slot, const Buffer* buffer, Size64 offset, std::optional<Size64> size)
++{
++    if (!canRecord())
++        return;
++    auto* native = static_cast<const BufferWgpu*>(buffer);
++    if (!native || !native->isValid() || size == 0 || size == WGPU_WHOLE_SIZE) {
++        fail("Unsupported vertex buffer binding or size"_s);
++        return;
++    }
++    WgpuProcs::singleton().wgpuRenderPassEncoderSetVertexBuffer(handle(), slot, native->handle(), offset, size.value_or(WGPU_WHOLE_SIZE));
++}
++
++void RenderPassEncoderWgpu::draw(Size32 vertexCount, Size32 instanceCount, Size32 firstVertex, Size32 firstInstance)
++{
++    if (!canRecord())
++        return;
++    if (!recordDraws(1))
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderDraw(handle(), vertexCount, instanceCount, firstVertex, firstInstance);
++}
++
++void RenderPassEncoderWgpu::drawIndexed(Size32 indexCount, Size32 instanceCount, Size32 firstIndex, SignedOffset32 baseVertex, Size32 firstInstance)
++{
++    if (!canRecord())
++        return;
++    if (!recordDraws(1))
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderDrawIndexed(handle(), indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
++}
++
++void RenderPassEncoderWgpu::drawIndirect(const Buffer& indirectBuffer, Size64 indirectOffset)
++{
++    if (!canRecord())
++        return;
++    auto& native = static_cast<const BufferWgpu&>(indirectBuffer);
++    if (!native.isValid()) {
++        fail("Invalid indirect draw buffer"_s);
++        return;
++    }
++    if (!recordDraws(1))
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderDrawIndirect(handle(), native.handle(), indirectOffset);
++}
++
++void RenderPassEncoderWgpu::drawIndexedIndirect(const Buffer& indirectBuffer, Size64 indirectOffset)
++{
++    if (!canRecord())
++        return;
++    auto& native = static_cast<const BufferWgpu&>(indirectBuffer);
++    if (!native.isValid()) {
++        fail("Invalid indirect draw buffer"_s);
++        return;
++    }
++    if (!recordDraws(1))
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderDrawIndexedIndirect(handle(), native.handle(), indirectOffset);
++}
++
++void RenderPassEncoderWgpu::setBindGroup(Index32 index, const BindGroup* group, std::optional<Vector<BufferDynamicOffset>>&& offsets)
++{
++    auto values = offsets ? offsets->span() : std::span<BufferDynamicOffset> { };
++    setBindGroup(index, group, values, 0, values.size());
++}
++
++void RenderPassEncoderWgpu::setBindGroup(Index32 index, const BindGroup* group, std::span<const uint32_t> offsets, Size64 start, Size32 length)
++{
++    if (!canRecord())
++        return;
++    if (start > offsets.size() || length > offsets.size() - start) {
++        fail("Dynamic offset range is out of bounds"_s);
++        return;
++    }
++    auto* native = static_cast<const BindGroupWgpu*>(group);
++    if (native && !native->isValid()) {
++        fail("Invalid bind group"_s);
++        return;
++    }
++    auto values = offsets.subspan(static_cast<size_t>(start), length);
++    WgpuProcs::singleton().wgpuRenderPassEncoderSetBindGroup(handle(), index, native ? native->handle() : nullptr, values.size(), values.data());
++}
++
++void RenderPassEncoderWgpu::pushDebugGroup(String&& label)
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderPushDebugGroup(handle(), toWgpuStringView(label.utf8()));
++}
++
++void RenderPassEncoderWgpu::insertDebugMarker(String&& label)
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderInsertDebugMarker(handle(), toWgpuStringView(label.utf8()));
++}
++
++void RenderPassEncoderWgpu::popDebugGroup()
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderPopDebugGroup(handle());
++}
++
++void RenderPassEncoderWgpu::setViewport(float x, float y, float width, float height, float minDepth, float maxDepth)
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderSetViewport(handle(), x, y, width, height, minDepth, maxDepth);
++}
++
++void RenderPassEncoderWgpu::setScissorRect(IntegerCoordinate x, IntegerCoordinate y, IntegerCoordinate width, IntegerCoordinate height)
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderSetScissorRect(handle(), x, y, width, height);
++}
++
++void RenderPassEncoderWgpu::setStencilReference(StencilValue reference)
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderSetStencilReference(handle(), reference);
++}
++
++void RenderPassEncoderWgpu::beginOcclusionQuery(Size32 index)
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderBeginOcclusionQuery(handle(), index);
++}
++
++void RenderPassEncoderWgpu::endOcclusionQuery()
++{
++    if (!canRecord())
++        return;
++    WgpuProcs::singleton().wgpuRenderPassEncoderEndOcclusionQuery(handle());
++}
++
++void RenderPassEncoderWgpu::setBlendConstant(Color color)
++{
++    if (!canRecord())
++        return;
++    auto native = convertColor(color);
++    if (!native) {
++        fail("Blend constant requires four components"_s);
++        return;
++    }
++    WgpuProcs::singleton().wgpuRenderPassEncoderSetBlendConstant(handle(), &*native);
++}
++
++void RenderPassEncoderWgpu::executeBundles(Vector<Ref<RenderBundle>>&& bundles)
++{
++    if (!canRecord())
++        return;
++    Vector<WGPURenderBundle> handles;
++    handles.reserveInitialCapacity(bundles.size());
++    for (const auto& entry : bundles) {
++        auto& bundle = static_cast<RenderBundleWgpu&>(entry.get());
++        if (!bundle.isValid()) {
++            fail("Invalid render bundle"_s);
++            return;
++        }
++        if (!recordDraws(bundle.drawCount()))
++            return;
++        handles.append(bundle.handle());
++    }
++    WgpuProcs::singleton().wgpuRenderPassEncoderExecuteBundles(handle(), handles.size(), handles.span().data());
++}
++
++void RenderPassEncoderWgpu::end()
++{
++    if (m_ended) {
++        fail("Render pass has already ended"_s);
++        return;
++    }
++    m_ended = true;
++    if (handle())
++        WgpuProcs::singleton().wgpuRenderPassEncoderEnd(handle());
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.h
+new file mode 100644
+index 0000000..d770582
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPassEncoder.h
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPURenderPassEncoder.h"
++#include "WebGPUWgpuPtr.h"
++
++namespace WebCore::WebGPU {
++
++class CommandEncoderWgpu;
++struct RenderPassDescriptor;
++
++class RenderPassEncoderWgpu final : public RenderPassEncoder {
++public:
++    static Ref<RenderPassEncoderWgpu> create(CommandEncoderWgpu&, const RenderPassDescriptor&);
++    static Ref<RenderPassEncoderWgpu> create(WGPURenderPassEncoder);
++    ~RenderPassEncoderWgpu();
++    WGPURenderPassEncoder handle() const { return m_handle.get(); }
++    bool isValid() const { return handle() && !m_invalid && !m_ended; }
++
++private:
++    RenderPassEncoderWgpu(WGPURenderPassEncoder, CommandEncoderWgpu*);
++    void fail(String&&);
++    bool canRecord();
++    bool recordDraws(uint64_t);
++    void setPipeline(const RenderPipeline&) final;
++    void setIndexBuffer(const Buffer&, IndexFormat, Size64 offset, std::optional<Size64>) final;
++    void setVertexBuffer(Index32 slot, const Buffer*, Size64 offset, std::optional<Size64>) final;
++    void draw(Size32 vertexCount, Size32 instanceCount, Size32 firstVertex, Size32 firstInstance) final;
++    void drawIndexed(Size32 indexCount, Size32 instanceCount, Size32 firstIndex, SignedOffset32 baseVertex, Size32 firstInstance) final;
++    void drawIndirect(const Buffer& indirectBuffer, Size64 indirectOffset) final;
++    void drawIndexedIndirect(const Buffer& indirectBuffer, Size64 indirectOffset) final;
++    void setBindGroup(Index32, const BindGroup*, std::optional<Vector<BufferDynamicOffset>>&& dynamicOffsets) final;
++    void setBindGroup(Index32, const BindGroup*, std::span<const uint32_t> dynamicOffsetsArrayBuffer, Size64 dynamicOffsetsDataStart, Size32 dynamicOffsetsDataLength) final;
++    void pushDebugGroup(String&& groupLabel) final;
++    void popDebugGroup() final;
++    void insertDebugMarker(String&& markerLabel) final;
++    void setViewport(float x, float y, float width, float height, float minDepth, float maxDepth) final;
++    void setScissorRect(IntegerCoordinate x, IntegerCoordinate y, IntegerCoordinate width, IntegerCoordinate height) final;
++    void setBlendConstant(Color) final;
++    void setStencilReference(StencilValue) final;
++    void beginOcclusionQuery(Size32 queryIndex) final;
++    void endOcclusionQuery() final;
++    void executeBundles(Vector<Ref<RenderBundle>>&&) final;
++    void end() final;
++    void setLabelInternal(const String&) final { }
++
++    WgpuPtr<WGPURenderPassEncoder> m_handle;
++    const RefPtr<CommandEncoderWgpu> m_encoder;
++    uint64_t m_remainingDraws { 0 };
++    bool m_invalid { false };
++    bool m_ended { false };
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.cpp
+new file mode 100644
+index 0000000..d204eb1
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.cpp
+@@ -0,0 +1,259 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuRenderPipeline.h"
++#include "WebGPURenderPipelineDescriptor.h"
++#include "WebGPUWgpuBindGroupLayout.h"
++#include "WebGPUWgpuConvert.h"
++#include "WebGPUWgpuDevice.h"
++#include "WebGPUWgpuPipelineLayout.h"
++#include "WebGPUWgpuShaderModule.h"
++
++namespace WebCore::WebGPU {
++
++namespace {
++
++struct StageStorage {
++    template<typename NativeStage> void populate(NativeStage& native, const ProgrammableStage& stage)
++    {
++        native.module = static_cast<ShaderModuleWgpu&>(stage.module.get()).handle();
++        if (!stage.entryPoint.isNull()) {
++            entryPoint = stage.entryPoint.utf8();
++            native.entryPoint = toWgpuStringView(entryPoint);
++        }
++        keys = stage.constants.map([](const auto& constant) { return constant.key.utf8(); });
++        constants = Vector<WGPUConstantEntry>(keys.size(), [&](size_t i) {
++            WGPUConstantEntry entry = WGPU_CONSTANT_ENTRY_INIT;
++            entry.key = toWgpuStringView(keys[i]);
++            entry.value = stage.constants[i].value;
++            return entry;
++        });
++        native.constantCount = constants.size();
++        native.constants = constants.span().data();
++    }
++
++    CString entryPoint;
++    Vector<CString> keys;
++    Vector<WGPUConstantEntry> constants;
++};
++
++WGPUStencilFaceState convertStencilFace(const StencilFaceState& face)
++{
++    WGPUStencilFaceState native = WGPU_STENCIL_FACE_STATE_INIT;
++    native.compare = ConvertToWgpu::convert(face.compare);
++    native.failOp = ConvertToWgpu::convert(face.failOp);
++    native.depthFailOp = ConvertToWgpu::convert(face.depthFailOp);
++    native.passOp = ConvertToWgpu::convert(face.passOp);
++    return native;
++}
++
++WGPUBlendComponent convertBlendComponent(const BlendComponent& blend)
++{
++    WGPUBlendComponent native = WGPU_BLEND_COMPONENT_INIT;
++    native.operation = ConvertToWgpu::convert(blend.operation);
++    native.srcFactor = ConvertToWgpu::convert(blend.srcFactor);
++    native.dstFactor = ConvertToWgpu::convert(blend.dstFactor);
++    return native;
++}
++
++bool hasDepthAspect(TextureFormat format)
++{
++    switch (format) {
++    case TextureFormat::Depth16unorm:
++    case TextureFormat::Depth24plus:
++    case TextureFormat::Depth24plusStencil8:
++    case TextureFormat::Depth32float:
++    case TextureFormat::Depth32floatStencil8:
++        return true;
++    default:
++        return false;
++    }
++}
++
++WgpuPtr<WGPURenderPipeline> createNativePipeline(DeviceWgpu& device, const RenderPipelineDescriptor& descriptor, String& error)
++{
++    if (!device.isValid() || !static_cast<ShaderModuleWgpu&>(descriptor.vertex.module.get()).isValid()
++        || (descriptor.fragment && !static_cast<ShaderModuleWgpu&>(descriptor.fragment->module.get()).isValid())) {
++        error = "Render pipeline requires a valid device and shader modules"_s;
++        return WgpuPtr<WGPURenderPipeline>();
++    }
++
++    auto label = descriptor.label.utf8();
++    WGPURenderPipelineDescriptor native = WGPU_RENDER_PIPELINE_DESCRIPTOR_INIT;
++    native.label = toWgpuStringView(label);
++    if (descriptor.layout) {
++        auto& layout = static_cast<PipelineLayoutWgpu&>(*descriptor.layout);
++        if (!layout.isValid()) {
++            error = "Invalid render pipeline layout"_s;
++            return WgpuPtr<WGPURenderPipeline>();
++        }
++        native.layout = layout.handle();
++    }
++
++    StageStorage vertexStage;
++    vertexStage.populate(native.vertex, descriptor.vertex);
++    auto attributes = descriptor.vertex.buffers.map([](const auto& buffer) -> Vector<WGPUVertexAttribute> {
++        if (!buffer)
++            return { };
++        return buffer->attributes.map([](const auto& attribute) {
++            WGPUVertexAttribute native = WGPU_VERTEX_ATTRIBUTE_INIT;
++            native.format = ConvertToWgpu::convert(attribute.format);
++            native.offset = attribute.offset;
++            native.shaderLocation = attribute.shaderLocation;
++            return native;
++        });
++    });
++    Vector<WGPUVertexBufferLayout> buffers(attributes.size(), [&](size_t i) {
++        const auto& buffer = descriptor.vertex.buffers[i];
++        WGPUVertexBufferLayout layout = WGPU_VERTEX_BUFFER_LAYOUT_INIT;
++        // v27 represents a hole with an empty layout and an explicit step mode.
++        layout.stepMode = buffer ? ConvertToWgpu::convert(buffer->stepMode) : WGPUVertexStepMode_Vertex;
++        layout.arrayStride = buffer ? buffer->arrayStride : 0;
++        layout.attributeCount = attributes[i].size();
++        layout.attributes = attributes[i].span().data();
++        return layout;
++    });
++    native.vertex.bufferCount = buffers.size();
++    native.vertex.buffers = buffers.span().data();
++
++    if (const auto& primitive = descriptor.primitive) {
++        native.primitive.topology = ConvertToWgpu::convert(primitive->topology);
++        if (primitive->stripIndexFormat)
++            native.primitive.stripIndexFormat = ConvertToWgpu::convert(*primitive->stripIndexFormat);
++        native.primitive.frontFace = ConvertToWgpu::convert(primitive->frontFace);
++        native.primitive.cullMode = ConvertToWgpu::convert(primitive->cullMode);
++        native.primitive.unclippedDepth = primitive->unclippedDepth;
++    }
++
++    WGPUDepthStencilState depthStencil = WGPU_DEPTH_STENCIL_STATE_INIT;
++    if (const auto& state = descriptor.depthStencil) {
++        // The native C frontend asserts these requirements before wgpu-core validation.
++        bool hasDepth = hasDepthAspect(state->format);
++        if ((hasDepth && !state->depthWriteEnabled.has_value()) || (!hasDepth && state->depthWriteEnabled.value_or(false))) {
++            error = "Invalid depthWriteEnabled for the depth/stencil format"_s;
++            return WgpuPtr<WGPURenderPipeline>();
++        }
++        if (!state->depthCompare && (state->depthWriteEnabled.value_or(false)
++            || state->stencilFront.depthFailOp != StencilOperation::Keep || state->stencilBack.depthFailOp != StencilOperation::Keep)) {
++            error = "depthCompare is required for this depth/stencil state"_s;
++            return WgpuPtr<WGPURenderPipeline>();
++        }
++        depthStencil.format = ConvertToWgpu::convert(state->format);
++        if (state->depthWriteEnabled)
++            depthStencil.depthWriteEnabled = *state->depthWriteEnabled ? WGPUOptionalBool_True : WGPUOptionalBool_False;
++        if (state->depthCompare)
++            depthStencil.depthCompare = ConvertToWgpu::convert(*state->depthCompare);
++        depthStencil.stencilFront = convertStencilFace(state->stencilFront);
++        depthStencil.stencilBack = convertStencilFace(state->stencilBack);
++        depthStencil.stencilReadMask = state->stencilReadMask.value_or(UINT32_MAX);
++        depthStencil.stencilWriteMask = state->stencilWriteMask.value_or(UINT32_MAX);
++        depthStencil.depthBias = state->depthBias;
++        depthStencil.depthBiasSlopeScale = state->depthBiasSlopeScale;
++        depthStencil.depthBiasClamp = state->depthBiasClamp;
++        native.depthStencil = &depthStencil;
++    }
++
++    if (const auto& multisample = descriptor.multisample) {
++        native.multisample.count = multisample->count;
++        native.multisample.mask = multisample->mask;
++        native.multisample.alphaToCoverageEnabled = multisample->alphaToCoverageEnabled;
++    }
++
++    StageStorage fragmentStage;
++    WGPUFragmentState fragment = WGPU_FRAGMENT_STATE_INIT;
++    Vector<WGPUBlendState> blends;
++    Vector<WGPUColorTargetState> targets;
++    if (const auto& state = descriptor.fragment) {
++        fragmentStage.populate(fragment, *state);
++        blends.grow(state->targets.size());
++        for (const auto& target : state->targets) {
++            WGPUColorTargetState color = WGPU_COLOR_TARGET_STATE_INIT;
++            if (target) {
++                if (target->writeMask & ~ColorWriteFlags_All) {
++                    error = "Invalid color write mask"_s;
++                    return WgpuPtr<WGPURenderPipeline>();
++                }
++                color.format = ConvertToWgpu::convert(target->format);
++                color.writeMask = target->writeMask;
++                if (target->blend) {
++                    auto& blend = blends[targets.size()];
++                    blend.color = convertBlendComponent(target->blend->color);
++                    blend.alpha = convertBlendComponent(target->blend->alpha);
++                    color.blend = &blend;
++                }
++            } else
++                color.writeMask = WGPUColorWriteMask_None;
++            targets.append(color);
++        }
++        fragment.targetCount = targets.size();
++        fragment.targets = targets.span().data();
++        native.fragment = &fragment;
++    }
++
++    const auto& procs = WgpuProcs::singleton();
++    procs.wgpuDevicePushErrorScope(device.handle(), WGPUErrorFilter_Validation);
++    WgpuPtr<WGPURenderPipeline> pipeline(procs.wgpuDeviceCreateRenderPipeline(device.handle(), &native));
++
++    // v27 pops the scope inline under its error-sink lock. Only copy the error
++    // here; invoke WebCore callbacks after PopErrorScope returns.
++    WGPUPopErrorScopeCallbackInfo info = WGPU_POP_ERROR_SCOPE_CALLBACK_INFO_INIT;
++    info.mode = WGPUCallbackMode_AllowSpontaneous;
++    info.userdata1 = &error;
++    info.callback = [](WGPUPopErrorScopeStatus status, WGPUErrorType type, WGPUStringView message, void* context, void*) {
++        if (status == WGPUPopErrorScopeStatus_Success && type == WGPUErrorType_NoError)
++            return;
++        auto& error = *static_cast<String*>(context);
++        if (message.data)
++            error = String::fromUTF8(unsafeMakeSpan(message.data, message.length));
++        if (error.isEmpty())
++            error = "Render pipeline validation failed"_s;
++    };
++    procs.wgpuDevicePopErrorScope(device.handle(), info);
++    if (!error.isNull())
++        return WgpuPtr<WGPURenderPipeline>();
++    if (!pipeline)
++        error = "Render pipeline creation failed"_s;
++    return pipeline;
++}
++
++} // anonymous namespace
++
++Ref<RenderPipelineWgpu> RenderPipelineWgpu::create(DeviceWgpu& device, const RenderPipelineDescriptor& descriptor)
++{
++    String error;
++    auto handle = createNativePipeline(device, descriptor, error);
++    if (!error.isNull())
++        device.injectValidationError(WTF::move(error));
++    auto pipeline = adoptRef(*new RenderPipelineWgpu(handle.leakRef()));
++    pipeline->setLabel(String(descriptor.label));
++    return pipeline;
++}
++
++void RenderPipelineWgpu::createAsync(DeviceWgpu& device, const RenderPipelineDescriptor& descriptor, CompletionHandler<void(RefPtr<RenderPipeline>&&, String&&)>&& callback)
++{
++    String error;
++    auto handle = createNativePipeline(device, descriptor, error);
++    RefPtr<RenderPipeline> pipeline;
++    if (handle) {
++        pipeline = adoptRef(*new RenderPipelineWgpu(handle.leakRef()));
++        pipeline->setLabel(String(descriptor.label));
++    }
++    device.scheduleWork([pipeline = WTF::move(pipeline), error = WTF::move(error), callback = WTF::move(callback)]() mutable {
++        callback(WTF::move(pipeline), WTF::move(error));
++    });
++}
++
++Ref<BindGroupLayout> RenderPipelineWgpu::getBindGroupLayout(uint32_t index)
++{
++    return BindGroupLayoutWgpu::create(handle() ? WgpuProcs::singleton().wgpuRenderPipelineGetBindGroupLayout(handle(), index) : nullptr);
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.h
+new file mode 100644
+index 0000000..e170f05
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuRenderPipeline.h
+@@ -0,0 +1,40 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPURenderPipeline.h"
++#include "WebGPUWgpuPtr.h"
++#include <wtf/CompletionHandler.h>
++
++namespace WebCore::WebGPU {
++
++class DeviceWgpu;
++struct RenderPipelineDescriptor;
++
++class RenderPipelineWgpu final : public RenderPipeline {
++public:
++    static Ref<RenderPipelineWgpu> create(DeviceWgpu&, const RenderPipelineDescriptor&);
++    static void createAsync(DeviceWgpu&, const RenderPipelineDescriptor&, CompletionHandler<void(RefPtr<RenderPipeline>&&, String&&)>&&);
++    WGPURenderPipeline handle() const { return m_handle.get(); }
++    bool isValid() const { return handle(); }
++
++private:
++    explicit RenderPipelineWgpu(WGPURenderPipeline handle)
++        : m_handle(handle)
++    {
++    }
++
++    Ref<BindGroupLayout> getBindGroupLayout(uint32_t) final;
++    void setLabelInternal(const String&) final { }
++
++    WgpuPtr<WGPURenderPipeline> m_handle;
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.cpp
+new file mode 100644
+index 0000000..aac38dc
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.cpp
+@@ -0,0 +1,41 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuSampler.h"
++#include "WebGPUSamplerDescriptor.h"
++#include "WebGPUWgpuConvert.h"
++#include "WebGPUWgpuDevice.h"
++
++namespace WebCore::WebGPU {
++
++Ref<SamplerWgpu> SamplerWgpu::create(DeviceWgpu& device, const SamplerDescriptor& descriptor)
++{
++    auto label = descriptor.label.utf8();
++    WGPUSamplerDescriptor native = WGPU_SAMPLER_DESCRIPTOR_INIT;
++    native.label = toWgpuStringView(label);
++    native.addressModeU = ConvertToWgpu::convert(descriptor.addressModeU);
++    native.addressModeV = ConvertToWgpu::convert(descriptor.addressModeV);
++    native.addressModeW = ConvertToWgpu::convert(descriptor.addressModeW);
++    native.magFilter = ConvertToWgpu::convert(descriptor.magFilter);
++    native.minFilter = ConvertToWgpu::convert(descriptor.minFilter);
++    native.mipmapFilter = descriptor.mipmapFilter == MipmapFilterMode::Linear ? WGPUMipmapFilterMode_Linear : WGPUMipmapFilterMode_Nearest;
++    native.lodMinClamp = descriptor.lodMinClamp;
++    native.lodMaxClamp = descriptor.lodMaxClamp;
++    if (descriptor.compare)
++        native.compare = ConvertToWgpu::convert(*descriptor.compare);
++    native.maxAnisotropy = descriptor.maxAnisotropy;
++
++    auto sampler = adoptRef(*new SamplerWgpu(device.handle() ? WgpuProcs::singleton().wgpuDeviceCreateSampler(device.handle(), &native) : nullptr));
++    sampler->setLabel(String(descriptor.label));
++    return sampler;
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.h
+new file mode 100644
+index 0000000..a935008
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuSampler.h
+@@ -0,0 +1,37 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUSampler.h"
++#include "WebGPUWgpuPtr.h"
++
++namespace WebCore::WebGPU {
++
++class DeviceWgpu;
++struct SamplerDescriptor;
++
++class SamplerWgpu final : public Sampler {
++public:
++    static Ref<SamplerWgpu> create(DeviceWgpu&, const SamplerDescriptor&);
++    WGPUSampler handle() const { return m_handle.get(); }
++    bool isValid() const { return handle(); }
++
++private:
++    explicit SamplerWgpu(WGPUSampler handle)
++        : m_handle(handle)
++    {
++    }
++
++    void setLabelInternal(const String&) final { }
++
++    WgpuPtr<WGPUSampler> m_handle;
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.cpp
+new file mode 100644
+index 0000000..1d305c8
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.cpp
+@@ -0,0 +1,118 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuTexture.h"
++#include "WebGPUTextureDescriptor.h"
++#include "WebGPUTextureViewDescriptor.h"
++#include "WebGPUWgpuConvert.h"
++#include "WebGPUWgpuDevice.h"
++#include "WebGPUWgpuTextureView.h"
++
++namespace WebCore::WebGPU {
++
++static constexpr WGPUTextureUsage supportedUsage = WGPUTextureUsage_CopySrc | WGPUTextureUsage_CopyDst
++    | WGPUTextureUsage_TextureBinding | WGPUTextureUsage_StorageBinding | WGPUTextureUsage_RenderAttachment;
++
++Ref<TextureWgpu> TextureWgpu::create(DeviceWgpu& device, const TextureDescriptor& descriptor)
++{
++    WGPUTexture handle = nullptr;
++    auto usage = ConvertToWgpu::convert(descriptor.usage);
++    if (usage & ~supportedUsage)
++        device.injectValidationError("Unsupported texture usage"_s);
++    else if (device.handle()) {
++        auto label = descriptor.label.utf8();
++        auto viewFormats = descriptor.viewFormats.map([](auto format) { return ConvertToWgpu::convert(format); });
++        WGPUTextureDescriptor native = WGPU_TEXTURE_DESCRIPTOR_INIT;
++        native.label = toWgpuStringView(label);
++        native.usage = usage;
++        native.dimension = ConvertToWgpu::convert(descriptor.dimension);
++        native.size = ConvertToWgpu::convert(descriptor.size);
++        native.format = ConvertToWgpu::convert(descriptor.format);
++        native.mipLevelCount = descriptor.mipLevelCount;
++        native.sampleCount = descriptor.sampleCount;
++        native.viewFormatCount = viewFormats.size();
++        native.viewFormats = viewFormats.span().data();
++        handle = WgpuProcs::singleton().wgpuDeviceCreateTexture(device.handle(), &native);
++    }
++    auto texture = create(handle, descriptor.format, descriptor.dimension, false);
++    texture->setLabel(String(descriptor.label));
++    return texture;
++}
++
++Ref<TextureWgpu> TextureWgpu::create(WGPUTexture handle, TextureFormat, TextureDimension, bool isSwapChainTexture)
++{
++    return adoptRef(*new TextureWgpu(handle, isSwapChainTexture));
++}
++
++TextureWgpu::TextureWgpu(WGPUTexture handle, bool isSwapChainTexture)
++    : m_handle(handle)
++    , m_isSwapChainTexture(isSwapChainTexture)
++{
++}
++
++void TextureWgpu::destroy()
++{
++    if (m_destroyed)
++        return;
++    if (m_handle && !m_isSwapChainTexture)
++        WgpuProcs::singleton().wgpuTextureDestroy(m_handle.get());
++    m_destroyed = true;
++    ++m_generation;
++}
++
++void TextureWgpu::undestroy()
++{
++    if (m_isSwapChainTexture)
++        m_destroyed = false;
++}
++
++RefPtr<TextureView> TextureWgpu::createView(const std::optional<TextureViewDescriptor>& descriptor)
++{
++    if (!isValid())
++        return TextureViewWgpu::create(nullptr, *this);
++    if (!descriptor)
++        return TextureViewWgpu::create(WgpuProcs::singleton().wgpuTextureCreateView(handle(), nullptr), *this);
++
++    auto label = descriptor->label.utf8();
++    WGPUTextureViewDescriptor native = WGPU_TEXTURE_VIEW_DESCRIPTOR_INIT;
++    native.label = toWgpuStringView(label);
++    if (descriptor->format)
++        native.format = ConvertToWgpu::convert(*descriptor->format);
++    if (descriptor->dimension)
++        native.dimension = ConvertToWgpu::convert(*descriptor->dimension);
++    native.aspect = ConvertToWgpu::convert(descriptor->aspect);
++    native.usage = ConvertToWgpu::convert(descriptor->usage);
++    native.baseMipLevel = descriptor->baseMipLevel;
++    native.mipLevelCount = descriptor->mipLevelCount.value_or(WGPU_MIP_LEVEL_COUNT_UNDEFINED);
++    native.baseArrayLayer = descriptor->baseArrayLayer;
++    native.arrayLayerCount = descriptor->arrayLayerCount.value_or(WGPU_ARRAY_LAYER_COUNT_UNDEFINED);
++
++    bool invalidRange = !native.mipLevelCount || !native.arrayLayerCount
++        || descriptor->mipLevelCount == WGPU_MIP_LEVEL_COUNT_UNDEFINED
++        || descriptor->arrayLayerCount == WGPU_ARRAY_LAYER_COUNT_UNDEFINED;
++    bool invalidDescriptor = invalidRange || (native.usage & ~supportedUsage);
++    if (invalidDescriptor) {
++        // v27 panics on zero counts and treats explicit UINT32_MAX as omitted.
++        // An out-of-range mip lets native validation report the bad view through
++        // the texture's device even for a presentation-owned texture.
++        native.baseMipLevel = WgpuProcs::singleton().wgpuTextureGetMipLevelCount(handle());
++        native.mipLevelCount = 1;
++        native.baseArrayLayer = 0;
++        native.arrayLayerCount = 1;
++        native.usage = WGPUTextureUsage_None;
++    }
++    WgpuPtr<WGPUTextureView> nativeView(WgpuProcs::singleton().wgpuTextureCreateView(handle(), &native));
++    auto view = TextureViewWgpu::create(invalidDescriptor ? nullptr : nativeView.leakRef(), *this);
++    view->setLabel(String(descriptor->label));
++    return view;
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.h
+new file mode 100644
+index 0000000..e61b63b
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTexture.h
+@@ -0,0 +1,43 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUTexture.h"
++#include "WebGPUWgpuPtr.h"
++#include "WebGPUTextureDimension.h"
++#include "WebGPUTextureFormat.h"
++
++namespace WebCore::WebGPU {
++
++class DeviceWgpu;
++struct TextureDescriptor;
++
++class TextureWgpu final : public Texture {
++public:
++    static Ref<TextureWgpu> create(DeviceWgpu&, const TextureDescriptor&);
++    static Ref<TextureWgpu> create(WGPUTexture, TextureFormat, TextureDimension, bool isSwapChainTexture);
++    uint64_t generation() const { return m_generation; }
++    WGPUTexture handle() const { return m_destroyed ? nullptr : m_handle.get(); }
++    bool isValid() const { return handle(); }
++
++private:
++    TextureWgpu(WGPUTexture, bool isSwapChainTexture);
++    RefPtr<TextureView> createView(const std::optional<TextureViewDescriptor>&) final;
++    void destroy() final;
++    void undestroy() final;
++    void setLabelInternal(const String&) final { }
++
++    WgpuPtr<WGPUTexture> m_handle;
++    const bool m_isSwapChainTexture;
++    bool m_destroyed { false };
++    uint64_t m_generation { 0 };
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.cpp
+new file mode 100644
+index 0000000..0cdeab1
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.cpp
+@@ -0,0 +1,28 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuTextureView.h"
++
++namespace WebCore::WebGPU {
++
++Ref<TextureViewWgpu> TextureViewWgpu::create(WGPUTextureView handle, TextureWgpu& texture)
++{
++    return adoptRef(*new TextureViewWgpu(handle, texture));
++}
++
++TextureViewWgpu::TextureViewWgpu(WGPUTextureView handle, TextureWgpu& texture)
++    : m_handle(handle)
++    , m_texture(texture)
++    , m_generation(texture.generation())
++{
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.h
+new file mode 100644
+index 0000000..3e6bd62
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuTextureView.h
+@@ -0,0 +1,33 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUTextureView.h"
++#include "WebGPUWgpuPtr.h"
++#include "WebGPUWgpuTexture.h"
++
++namespace WebCore::WebGPU {
++
++class TextureViewWgpu final : public TextureView {
++public:
++    static Ref<TextureViewWgpu> create(WGPUTextureView, TextureWgpu&);
++    WGPUTextureView handle() const { return m_texture->isValid() && m_generation == m_texture->generation() ? m_handle.get() : nullptr; }
++    bool isValid() const { return handle(); }
++
++private:
++    TextureViewWgpu(WGPUTextureView, TextureWgpu&);
++    void setLabelInternal(const String&) final { }
++
++    WgpuPtr<WGPUTextureView> m_handle;
++    const Ref<TextureWgpu> m_texture;
++    const uint64_t m_generation;
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.cpp b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.cpp
+new file mode 100644
+index 0000000..75d299b
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.cpp
+@@ -0,0 +1,32 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#include "config.h"
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUWgpuXRStubs.h"
++#include "WebGPUTexture.h"
++
++namespace WebCore::WebGPU {
++
++RefPtr<Texture> XRSubImageWgpu::colorTexture()
++{
++    return nullptr;
++}
++
++RefPtr<Texture> XRSubImageWgpu::depthStencilTexture()
++{
++    return nullptr;
++}
++
++RefPtr<Texture> XRSubImageWgpu::motionVectorTexture()
++{
++    return nullptr;
++}
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+diff --git a/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.h b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.h
+new file mode 100644
+index 0000000..fb0767f
+--- /dev/null
++++ b/Source/WebCore/Modules/WebGPU/Implementation/wgpu/WebGPUWgpuXRStubs.h
+@@ -0,0 +1,71 @@
++/*
++ * Copyright (C) 2026 Berkay Kösebay.
++ * SPDX-License-Identifier: BSD-2-Clause
++ */
++
++#pragma once
++
++#if USE(WGPU_NATIVE)
++
++#include "WebGPUXRBinding.h"
++#include "WebGPUXRProjectionLayer.h"
++#include "WebGPUXRSubImage.h"
++#include "WebGPUXRView.h"
++
++namespace WebCore::WebGPU {
++
++class DeviceWgpu;
++
++// The WPE adapter reports XR as unsupported. These interfaces have no native handles.
++class XRBindingWgpu final : public XRBinding {
++public:
++    static RefPtr<XRBinding> create(DeviceWgpu&) { return nullptr; }
++    std::nullptr_t handle() const { return nullptr; }
++    bool isValid() const { return false; }
++
++private:
++    RefPtr<XRProjectionLayer> createProjectionLayer(const XRProjectionLayerInit&) final { return nullptr; }
++    RefPtr<XRSubImage> getSubImage(XRProjectionLayer&, WebXRFrame&, std::optional<XREye>) final { return nullptr; }
++    RefPtr<XRSubImage> getViewSubImage(XRProjectionLayer&) final { return nullptr; }
++    TextureFormat getPreferredColorFormat() final { return TextureFormat::Bgra8unorm; }
++};
++
++class XRProjectionLayerWgpu final : public XRProjectionLayer {
++public:
++    std::nullptr_t handle() const { return nullptr; }
++    bool isValid() const { return false; }
++
++private:
++    uint32_t colorTextureWidth() const final { return 0; }
++    uint32_t colorTextureHeight() const final { return 0; }
++    uint32_t colorTextureArrayLength() const final { return 0; }
++    bool allColorTexturesAreBound() const final { return false; }
++    bool ignoreDepthValues() const final { return false; }
++    std::optional<float> fixedFoveation() const final { return std::nullopt; }
++    void setFixedFoveation(std::optional<float>) final { }
++    WebXRRigidTransform* deltaPose() const final { return nullptr; }
++    void setDeltaPose(WebXRRigidTransform*) final { }
++    void startFrame(PlatformXR::FrameData&) final { }
++    void endFrame(PlatformXR::DeviceLayer&) final { }
++};
++
++class XRSubImageWgpu final : public XRSubImage {
++public:
++    std::nullptr_t handle() const { return nullptr; }
++    bool isValid() const { return false; }
++
++private:
++    RefPtr<Texture> colorTexture() final;
++    RefPtr<Texture> depthStencilTexture() final;
++    RefPtr<Texture> motionVectorTexture() final;
++};
++
++class XRViewWgpu final : public XRView {
++public:
++    std::nullptr_t handle() const { return nullptr; }
++    bool isValid() const { return false; }
++};
++
++} // namespace WebCore::WebGPU
++
++#endif // USE(WGPU_NATIVE)
+-- 
+2.49.0
+

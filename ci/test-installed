@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# After a build: install the package from out/ in a fresh Arch Linux ARM
+# container with a tablet's repositories, and run the package's own test of
+# itself installed, packages/NAME/tests/installed (where it has one).
+#
+#   ci/test-installed PACKAGE ARCH
+#
+# LOCAL_REPO=DIR  packages of this push it needs, as for ci/build-package
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(dirname "$here")
+package=$1 arch=$2
+mounts=(-v "$repo:/repo:ro,z" -v "${OUT:-$repo/out}:/out:ro,z"
+  -e ORCHARD_SERVER_BASE="https://github.com/${GITHUB_REPOSITORY:-OrchardLinux/packages}/releases/download")
+[[ -z ${LOCAL_REPO:-} ]] || mounts+=(-v "$(cd "$LOCAL_REPO" && pwd):/local:ro,z")
+"$here/container" "$arch" "${mounts[@]}" -- bash /repo/ci/container-test-installed "$package"

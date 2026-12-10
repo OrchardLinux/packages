@@ -26,6 +26,12 @@ name: Follow sources
 #   moved its main branch: the twin moves to that commit (`tools/pkgrepo
 #   edge`, which bump runs) and is built for [orchard-edge]. Found by polling,
 #   and at once on `source-updated` with {"repo": "OrchardLinux/omarchy-a"};
+# - WebKit published a new stable release (wpewebkit: source.json "index",
+#   https://wpewebkit.org/releases/): the recipe moves to it once its archive
+#   matches the published checksum, its signature is good and the recipe's
+#   patches apply; committed and built the same way. A release that fails
+#   those moves nothing and fails this run, at every run until the recipe
+#   is fixed (packages/wpewebkit/arch/PKGBUILD says how);
 # - Arch moved a library a published package is locked to (LLVM under Mesa):
 #   the package's pkgrel is raised and it is built again against today's Arch.
 on:
@@ -88,6 +94,12 @@ jobs:
           [[ -z $moved ]] || message="${moved// /, }: the source's new release"
           [[ -z $edge ]] || message+="${message:+; }${edge// /, }: the source's main moved"
           ci/commit-and-build "$message"
+      - if: steps.bump.outputs.failed != ''
+        env:
+          FAILED: ${{ steps.bump.outputs.failed }}
+        run: |
+          echo "::error::$FAILED: a new upstream release does not build with the recipe as it stands (see the bump step)"
+          exit 1
   installable:
     if: github.event.schedule == '37 */6 * * *' || inputs.installable
     runs-on: ubuntu-24.04-arm

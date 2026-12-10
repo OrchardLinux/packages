@@ -9,6 +9,7 @@
 #   /ccache  the compiler cache, when the package uses one
 #   /local   packages built before this one outside CI (ci/build-package
 #            LOCAL_REPO), taken ahead of the published [orchard]
+#   /native  the host's 64-bit clang and lld (ci/build-package NATIVE_CLANG)
 set -euo pipefail
 package=$1
 version=$2
@@ -53,10 +54,32 @@ sed -i "s/^#\?MAKEFLAGS=.*/MAKEFLAGS=\"-j$(nproc)\"/; s/^PKGEXT=.*/PKGEXT='.pkg.
 # The shared makepkg defaults enable RELR, which GNU ld for ARM32 rejects (as
 # in omarchy-a's ARMv7 builder). The remaining Arch hardening flags stay.
 [[ $ORCHARD_ARCH != armv7h ]] || sed -i 's/ -Wl,-z,pack-relative-relocs//g' /etc/makepkg.conf
+# The host's 64-bit clang and lld in place of the container's: clang and
+# clang++ in /usr/local/bin, ahead of /usr/bin (and behind ccache's links),
+# compile for this container's architecture with its headers and libraries.
+# The 64-bit kernel runs them directly, also under qemu-arm, where a 32-bit
+# compiler would take WebKit past GitHub's six hours.
+if [[ -d /native ]]; then
+  cp /native/usr/lib/ld-linux-aarch64.so.1 /usr/lib/
+  for tool in clang clang++; do
+    printf '#!/bin/sh\nLD_LIBRARY_PATH=/native/usr/lib exec /native/usr/bin/%s --target=%s "$@"\n' \
+      "$tool" "$(gcc -dumpmachine)" > "/usr/local/bin/$tool"
+    chmod 755 "/usr/local/bin/$tool"
+    # ccache knows a compiler by its size and time: the program's time, not this run's.
+    touch -r "/native/usr/bin/$tool" "/usr/local/bin/$tool"
+  done
+  clang --version
+  echo 'int main(void) { return 0; }' | clang -x c -fuse-ld=lld -o /tmp/native-clang-test -
+  file /tmp/native-clang-test 2>/dev/null || true
+  /tmp/native-clang-test
+fi
+
 # No separate -debug packages: the repository carries what tablets install.
 sed -i '/^OPTIONS=/{s/!debug/debug/; s/\bdebug\b/!debug/}' /etc/makepkg.conf
 as_builder=(runuser -u builder -- env HOME=/home/builder PKGDEST=/out PACKAGER="${PACKAGER:-OrchardLinux packages (CI)}"
-  CCACHE_DIR=/ccache CCACHE_BASEDIR=/build CCACHE_NOHASHDIR=1 CCACHE_MAXSIZE=2G)
+  CCACHE_DIR=/ccache CCACHE_BASEDIR=/build CCACHE_NOHASHDIR=1 CCACHE_MAXSIZE=2G
+  # Precompiled headers (WebKit's) are cacheable only this way; else most of its calls are not.
+  "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime")
 cd "$build"
 test "$("${as_builder[@]}" bash -c 'source /etc/makepkg.conf; echo "$CARCH"')" = "$ORCHARD_ARCH"
 
@@ -75,7 +98,8 @@ started=$(date +%s)
 if [[ -d /ccache ]]; then
   # Keep only what this build used, so the saved cache stays one build large.
   "${as_builder[@]}" ccache --evict-older-than "$(( $(date +%s) - started + 60 ))s" >/dev/null
-  "${as_builder[@]}" ccache --show-stats
+  # Verbose: also why calls could not be cached.
+  "${as_builder[@]}" ccache --show-stats --verbose
 fi
 
 # Exactly the planned package, for this architecture.
