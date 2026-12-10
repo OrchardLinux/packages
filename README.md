@@ -296,7 +296,11 @@ key made for each publish.
 Alpine's official image (the release minimal-linux uses), `armv7` in its
 32-bit mode. `aarch64` builds in a pinned Arch
 Linux ARM image; `armv7h` in Arch Linux ARM's official ARMv7 root, run by the
-runner's 64-bit kernel in 32-bit mode, without emulation. Each build first
+runner's 64-bit kernel in 32-bit mode, or under qemu-arm on the runners whose
+CPU has no 32-bit mode. WebKit's `armv7h` build compiles with the runner's own
+64-bit clang and lld (`tools/pkgrepo` `NATIVE_CLANG`, `ci/container-native-clang`),
+which the kernel runs directly in either case: a 32-bit compiler under qemu-arm
+takes it past GitHub's six hours. Each build first
 updates its container fully, installs what the recipe names, and runs
 `makepkg` as an unprivileged user. Mesa and WebKit keep a compiler cache between
 builds. A package that needs another package of the same push (WebKit on

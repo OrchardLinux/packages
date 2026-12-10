@@ -196,6 +196,9 @@ class Plan(unittest.TestCase):
         self.assertFalse(caches['labwc'])
         self.assertTrue(caches['mesa'])
         self.assertTrue(caches['wpewebkit'])
+        # WebKit's armv7h build compiles with the runner's 64-bit clang, its aarch64 build as before.
+        native = {(b['package'], b['arch']) for b in builds if b['native_clang']}
+        self.assertEqual(native, {('wpewebkit', 'armv7h')})
 
     def test_a_package_without_a_recipe_is_dropped_from_the_index(self):
         published = self.everything()

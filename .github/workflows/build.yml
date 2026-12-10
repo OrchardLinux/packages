@@ -70,6 +70,7 @@ jobs:
       - name: Build
         env:
           CCACHE: ${{ matrix.ccache && '1' || '' }}
+          NATIVE_CLANG: ${{ matrix.native_clang && '1' || '' }}
           BASE: ${{ matrix.base }}
           PACKAGE: ${{ matrix.package }}
           ARCH: ${{ matrix.arch }}

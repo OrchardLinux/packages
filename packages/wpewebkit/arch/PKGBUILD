@@ -212,9 +212,16 @@ build() {
   else
     # The armv7h SGX driver has no Vulkan implementation.
     cmake_options+=(-D USE_WGPU_NATIVE=OFF)
-    CFLAGS="${CFLAGS//neon/vfpv3}"
-    CXXFLAGS="${CXXFLAGS//neon/vfpv3}"
-    LDFLAGS+=" -Wl,--no-keep-memory"
+    # Clang and lld, as Arch's recipe builds it (ALARM's has them commented
+    # out). In CI they are the runner's 64-bit programs (ci/container-build
+    # /native): WebKit compiles in a fraction of the time a 32-bit compiler
+    # needs under emulation, and the 64-bit lld links libWPEWebKit without a
+    # 4 GiB address space. -mthumb: Thumb-2, GCC's default here, which
+    # JavaScriptCore's JIT needs (CMake's ARM_THUMB2_DETECTED).
+    export CC=clang CXX=clang++
+    CFLAGS="${CFLAGS//neon/vfpv3} -mthumb"
+    CXXFLAGS="${CXXFLAGS//neon/vfpv3} -mthumb"
+    LDFLAGS+=" -fuse-ld=lld"
   fi
 
   cmake -S wpewebkit-$pkgver -B build -G Ninja "${cmake_options[@]}"
