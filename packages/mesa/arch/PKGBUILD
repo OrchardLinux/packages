@@ -63,7 +63,7 @@ replaces=('mesa-orchard')
 replaces_aarch64=('vulkan-powervr-orchard')
 source=("mesa-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz" gpu-probe.c)
 sha256sums=('407e0293957de115d66b0562d77eb14e5b353a823cf6e35a45279eba4ae1cfcd'
-            'c3ec942f4bfd6afe7cc81dabe4a01873761b8fa222e2fb1f00f267811febdbc4')
+            '56a6d39884a71294c3fe3674efad3152199ee08f70f89f9ea5822ae0cf0520d0')
 
 build() {
 	# Not arch-meson: its --auto-features=enabled turns on Mesa features this

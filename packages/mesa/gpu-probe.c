@@ -120,7 +120,9 @@ int main(int argc, char **argv)
     drmDropMaster(kms);
     if (!width || !height) {
         width = 2048; height = 1536;
-        printf("GPU-PROBE NOTE: the display reports no mode; testing %ux%u\n", width, height);
+        /* Not "GPU-PROBE": the session keeps the first such line as the
+         * probe's result, and that must stay the PASS or FAIL line. */
+        printf("gpu-probe: note: the display reports no mode; testing %ux%u\n", width, height);
     }
 
     struct gbm_device *gbm = gbm_create_device(render);
