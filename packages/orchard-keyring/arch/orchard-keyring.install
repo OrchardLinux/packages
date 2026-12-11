@@ -1,0 +1,15 @@
+# pacman-key --populate adds the key and signs it locally (orchard-trusted),
+# as archlinuxarm-keyring's install script does. A system whose pacman keyring
+# was never set up (no pacman-key --init) has nothing to add it to: it gets
+# the key with its first pacman-key --populate.
+post_upgrade() {
+  if usr/bin/pacman-key -l >/dev/null 2>&1; then
+    usr/bin/pacman-key --populate orchard
+  fi
+}
+
+post_install() {
+  if [ -x usr/bin/pacman-key ]; then
+    post_upgrade
+  fi
+}
