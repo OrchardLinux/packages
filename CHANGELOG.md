@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omarchy-a 0.5.0-2, omarchy-a-dev
+
+- Thai, Chinese, Japanese, Korean, Hindi and the other scripts DejaVu lacks
+  show as letters instead of empty boxes, in Firefox, Omaweb, the terminal and
+  the shell: Omarchy A installs upstream Omarchy's Noto fonts (`noto-fonts`,
+  `noto-fonts-cjk`), about 400 MiB on disk.
+
 ### Alpine repository
 
 - The apk repository is signed with a fixed key now

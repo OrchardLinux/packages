@@ -24,7 +24,7 @@
 
 pkgname=omarchy-a-dev
 pkgver=0.5.0.1275.gb86ff31ffcc
-pkgrel=1
+pkgrel=2
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omarchy-a'
@@ -52,6 +52,11 @@ depends=(
   ttf-dejavu
   ttf-jetbrains-mono-nerd
   ttf-nerd-fonts-symbols
+  # Letters of every other script (Thai, Devanagari, Arabic, Hebrew, ...) and
+  # of Chinese, Japanese and Korean, which DejaVu lacks; upstream Omarchy's
+  # Noto set, so pages and terminals show them instead of empty boxes.
+  noto-fonts
+  noto-fonts-cjk
   # Colour emoji in foot, TUIs and Firefox.
   noto-fonts-emoji
   firefox
