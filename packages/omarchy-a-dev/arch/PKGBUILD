@@ -24,7 +24,7 @@
 
 pkgname=omarchy-a-dev
 pkgver=0.5.0.1306.g089ef0342f7
-pkgrel=1
+pkgrel=2
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omarchy-a'
@@ -39,6 +39,9 @@ depends=(
   wlroots0.20
   quickshell
   qt6-imageformats
+  # Upstream Omarchy's Qt platform theme: Qt apps in the theme's colors.
+  # 64-bit from upstream Omarchy's repository, ARMv7 from [orchard].
+  qtengine
   # Background picker thumbnails and cache checks.
   diffutils
   libvips
