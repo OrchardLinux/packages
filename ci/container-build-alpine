@@ -5,9 +5,10 @@
 #   /repo    this repository, read-only
 #   /out     receives the package
 #
-# abuild signs every package. With ORCHARD_APK_KEY (the repository's private
-# key, docs/signing.md) it signs with that; without it, with a key made for
-# this build, and the repository is unsigned for its users (--allow-untrusted).
+# abuild signs every package. With ORCHARD_APK_KEY (the private half of
+# keys/*.rsa.pub, docs/signing.md) it signs with that; without it (a pull
+# request from a fork), with a key made for this build. Tablets take a package
+# by the checksum in the signed index either way.
 set -eu
 package=$1
 version=$2
@@ -30,9 +31,10 @@ chown -R builder: "$build" /out
 home=/home/builder
 mkdir -p "$home/.abuild"
 if [ -n "${ORCHARD_APK_KEY:-}" ]; then
-  printf '%s\n' "$ORCHARD_APK_KEY" > "$home/.abuild/orchard.rsa"
-  openssl rsa -in "$home/.abuild/orchard.rsa" -pubout -out "$home/.abuild/orchard.rsa.pub" 2>/dev/null
-  echo "PACKAGER_PRIVKEY=$home/.abuild/orchard.rsa" > "$home/.abuild/abuild.conf"
+  key=$(basename /repo/keys/*.rsa.pub .pub)
+  printf '%s\n' "$ORCHARD_APK_KEY" > "$home/.abuild/$key"
+  openssl rsa -in "$home/.abuild/$key" -pubout -out "$home/.abuild/$key.pub" 2>/dev/null
+  echo "PACKAGER_PRIVKEY=$home/.abuild/$key" > "$home/.abuild/abuild.conf"
   chown -R builder: "$home/.abuild"
 else
   chown -R builder: "$home/.abuild"

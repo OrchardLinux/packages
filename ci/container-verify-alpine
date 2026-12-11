@@ -6,13 +6,14 @@
 # not set up (no /etc/orchard/boot-entry) their scripts and trigger write and
 # keep nothing.
 #
-# Unsigned for now: the packages and the index carry a signature, but users
-# have no key for it yet (docs/signing.md), hence --allow-untrusted.
+# The index is signed: the tablet trusts the repository's key (keys/), as a
+# user does (README), and apk refuses an index it does not trust.
 set -eu
 : "${ORCHARD_ARCH:?}" "${ORCHARD_SERVER:?}"
 apk upgrade --no-cache --available
+cp /repo/keys/*.rsa.pub /etc/apk/keys/
 echo "$ORCHARD_SERVER" >> /etc/apk/repositories
-apk update --allow-untrusted
+apk update
 names=$(wget -qO- "$ORCHARD_SERVER/$ORCHARD_ARCH/APKINDEX.tar.gz" | tar -xzO APKINDEX | sed -n 's/^P://p' | sort -u)
 [ -n "$names" ]
 ours='' kernels=''
@@ -21,10 +22,10 @@ for name in $names; do
 done
 if [ -n "$ours" ]; then
   # shellcheck disable=SC2086  # one word per package
-  apk add --allow-untrusted $ours
+  apk add $ours
 fi
 for name in $kernels; do
-  apk add --allow-untrusted "$name"
+  apk add "$name"
   apk info -e "$name"
   # Layers from orchard 0.4 on carry the script; the trigger skips it where it is missing.
   if [ -x /usr/lib/orchard/boot-entries ]; then

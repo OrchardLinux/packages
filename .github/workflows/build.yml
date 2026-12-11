@@ -76,7 +76,7 @@ jobs:
           ARCH: ${{ matrix.arch }}
           VERSION: ${{ matrix.version }}
           LOCAL_REPO: ${{ matrix.artifacts && 'local' || '' }}
-          # Not set yet: apk packages are signed with a key made per build until it exists (docs/signing.md).
+          # The private half of keys/*.rsa.pub (docs/signing.md); a fork's pull request has none and signs with a key of its own.
           ORCHARD_APK_KEY: ${{ secrets.ORCHARD_APK_KEY }}
         run: ci/build-package "$BASE" "$PACKAGE" "$ARCH" "$VERSION"
       - uses: actions/cache/save@v4
@@ -141,7 +141,7 @@ jobs:
       - id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          # Not set yet: the repository is unsigned until the key exists (docs/signing.md).
+          # ORCHARD_SIGNING_KEY: not set yet, pacman's repository is unsigned (docs/signing.md). ORCHARD_APK_KEY: required.
           ORCHARD_SIGNING_KEY: ${{ secrets.ORCHARD_SIGNING_KEY }}
           ORCHARD_APK_KEY: ${{ secrets.ORCHARD_APK_KEY }}
           DROPS: ${{ needs.plan.outputs.any != 'true' && 'true' || 'false' }}
