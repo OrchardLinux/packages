@@ -191,7 +191,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(timeouts['labwc'], 90)
         self.assertEqual(timeouts['mesa'], 300)
         # WebKit gets all GitHub gives a hosted job, and a compiler cache.
-        self.assertEqual(timeouts['wpewebkit'], 360)
+        self.assertEqual(timeouts['wpewebkit'], 150)
         caches = {b['package']: b['ccache'] for b in builds}
         self.assertFalse(caches['labwc'])
         self.assertTrue(caches['mesa'])

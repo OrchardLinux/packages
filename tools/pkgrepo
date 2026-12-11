@@ -94,10 +94,11 @@ NATIVE_CLANG = {'wpewebkit'}
 # directory and compiler cache, so that a second build compiles only what changed. Their recipe
 # configures an existing build directory again only when its options change.
 KEEP_BUILD = {'mesa'}
-# Minutes a build job may take: Qt's base compiles for hours on the 4-core runners.
-# GitHub stops a hosted job at 360.
+# Minutes a build job may take. A cold WebKit build took 65 min (armv7h) and 96 min
+# (aarch64) on the 4-core runners (2026-12-10); a stuck one fails at 150, not at
+# GitHub's 360.
 TIMEOUT = 90
-TIMEOUTS = {'wpewebkit': 360}
+TIMEOUTS = {'wpewebkit': 150}
 ORCHARD = 'OrchardLinux/orchard'
 # The published pacman repositories: every package is [orchard]'s, the -dev twins [orchard-edge]'s.
 EDGE = 'orchard-edge'
