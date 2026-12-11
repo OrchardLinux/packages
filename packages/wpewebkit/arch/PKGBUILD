@@ -39,7 +39,7 @@
 pkgname=wpewebkit
 epoch=1
 pkgver=2.54.4
-pkgrel=7
+pkgrel=8
 pkgdesc="Embeddable web content engine"
 url="https://wpewebkit.org"
 arch=('aarch64' 'armv7h')

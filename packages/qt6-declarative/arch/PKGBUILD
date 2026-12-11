@@ -21,7 +21,7 @@
 pkgname=qt6-declarative
 epoch=1
 pkgver=6.12.1
-pkgrel=1
+pkgrel=2
 arch=(aarch64 armv7h)
 url='https://www.qt.io'
 license=(GPL-3.0-only
