@@ -20,6 +20,14 @@ to `main` publishes every changed version at once, so when merging, rename
   `Refusing to use untrusted repository indexes`. Add the key once
   (README, Alpine) and `--allow-untrusted` is no longer needed.
 
+### linux-orchard-apple-16k, linux-orchard-apple-4k, linux-orchard-apple-armv7 0.3.24-r1; linux-orchard-dev-* (Alpine)
+
+- The kernel packages install the Alpine repository's key in
+  `/etc/apk/keys`. A system the Orchard installer sets up trusts the
+  repository at once, and one that is already installed gets the key with
+  one more `apk upgrade --allow-untrusted`. After that, plain apk commands
+  work again with apk-tools 3.0.12.
+
 ### labwc 1:0.20.2-18
 
 - A fast swipe up from the bottom edge now plays the overview with the

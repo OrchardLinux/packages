@@ -25,6 +25,8 @@ build=/build/$package
 mkdir -p "$build"
 find "$source" -maxdepth 1 -type f ! -name source.json -exec cp {} "$build/" \;
 [ ! -d "$source/patches" ] || cp "$source"/patches/* "$build/"
+# The repository's apk key, which the kernel packages install for their system.
+cp /repo/keys/*.rsa.pub "$build/"
 cp "$source"/alpine/* "$build/"
 chown -R builder: "$build" /out
 

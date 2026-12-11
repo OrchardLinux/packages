@@ -6,7 +6,7 @@ pkgname=linux-orchard-dev-apple-armv7
 _tag=dev-20261211.0717
 _platform=apple-armv7
 pkgver=20261211.0717
-pkgrel=0
+pkgrel=1
 pkgdesc="orchard's dev Linux kernel, modules, device trees and initrd for Apple 32-bit SoCs (A5 to A6X)"
 url="https://github.com/OrchardLinux/orchard"
 arch="armv7"
@@ -18,15 +18,21 @@ replaces="wireless-regdb"
 options="!check !strip !tracedeps"
 install="$pkgname.pre-upgrade $pkgname.pre-deinstall"
 triggers="$pkgname.trigger=/usr/lib/modules/*:/usr/share/orchard:/usr/lib/orchard"
-source="platform-$_platform-$pkgver.tar.gz::$url/releases/download/$_tag/platform-$_platform.tar.gz"
+# The repository's apk key (keys/ of this repository, copied beside the recipe):
+# a system with orchard's kernel trusts the Orchard repository.
+_key=orchardlinux-packages-6b1bb147.rsa.pub
+source="platform-$_platform-$pkgver.tar.gz::$url/releases/download/$_tag/platform-$_platform.tar.gz
+	$_key"
 builddir="$srcdir"
 
 package() {
 	# abuild unpacked the layer into $srcdir: its usr/ is the package.
 	mkdir -p "$pkgdir"
 	cp -a "$srcdir"/usr "$pkgdir"/
+	install -Dm644 "$srcdir/$_key" "$pkgdir/etc/apk/keys/$_key"
 }
 
 sha512sums="
 8c9e3793585abc2b015ccfbe42fcbed28447b26d87c9a9195125bc624a3a3acb80beca2337b10ff1a81749610602d7d45ea2c67e482a353a75d71885227e0a8c  platform-$_platform-$pkgver.tar.gz
+47ca469dcbba17a569726363f0ff392336c679eda5d4c44602da938f17736990328f1887be6b3fa529aa64925ea53fff8edd1052b04f8a4e466c070c936b2174  $_key
 "
