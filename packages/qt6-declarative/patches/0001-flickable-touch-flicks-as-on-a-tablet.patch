@@ -1,5 +1,5 @@
 diff --git a/src/quick/items/qquickflickable.cpp b/src/quick/items/qquickflickable.cpp
-index d19ae18..4c9bcb9 100644
+index d19ae18..ae40b30 100644
 --- a/src/quick/items/qquickflickable.cpp
 +++ b/src/quick/items/qquickflickable.cpp
 @@ -24,6 +24,8 @@
@@ -11,7 +11,7 @@ index d19ae18..4c9bcb9 100644
  #include <qpa/qplatformtheme.h>
  
  #include <math.h>
-@@ -41,6 +43,172 @@ Q_STATIC_LOGGING_CATEGORY(lcVel, "qt.quick.flickable.velocity")
+@@ -41,6 +43,174 @@ Q_STATIC_LOGGING_CATEGORY(lcVel, "qt.quick.flickable.velocity")
  // will ensure the Flickable retains the grab on consecutive flicks.
  static const int RetainGrabVelocity = 100;
  
@@ -150,12 +150,14 @@ index d19ae18..4c9bcb9 100644
 +// same way as VELOCITY. Otherwise the content stays where the finger left it.
 +qreal orchardReleaseVelocity(const void *axis, qreal velocity, qint64 timestamp, qreal pos)
 +{
-+    qreal from = pos;
-+    for (const auto &sample : orchardState(axis).track) {
-+        if (sample.first >= timestamp - orchardStillWindow) {
-+            from = sample.second;
++    // Where the finger was orchardStillWindow before the release: the latest
++    // position at or before then (the press, if the touch is younger).
++    const auto &track = orchardState(axis).track;
++    qreal from = track.isEmpty() ? pos : track.first().second;
++    for (const auto &sample : track) {
++        if (sample.first > timestamp - orchardStillWindow)
 +            break;
-+        }
++        from = sample.second;
 +    }
 +    const qreal moved = pos - from;
 +    if (qAbs(moved) < orchardStillDistance || (moved > 0) != (velocity > 0))
@@ -184,7 +186,7 @@ index d19ae18..4c9bcb9 100644
  static qreal EaseOvershoot(qreal t) {
      return qAtan(t);
  }
-@@ -203,6 +371,8 @@ private:
+@@ -203,6 +373,8 @@ private:
  QQuickFlickablePrivate::AxisData::~AxisData()
  {
      delete transitionToBounds;
@@ -193,7 +195,7 @@ index d19ae18..4c9bcb9 100644
  }
  
  class QQuickFlickableContentItem : public QQuickItem
-@@ -251,7 +421,7 @@ QQuickFlickablePrivate::QQuickFlickablePrivate()
+@@ -251,7 +423,7 @@ QQuickFlickablePrivate::QQuickFlickablePrivate()
      , lastPressTime(0)
      , deceleration(QGuiApplicationPrivate::platformTheme()->themeHint(QPlatformTheme::FlickDeceleration).toReal())
      , wheelDeceleration(15000)
@@ -202,7 +204,7 @@ index d19ae18..4c9bcb9 100644
      , delayedPressEvent(nullptr), pressDelay(0), fixupDuration(400)
      , flickBoost(1.0), initialWheelFlickDistance(qApp->styleHints()->wheelScrollLines() * 24)
      , fixupMode(Normal), vTime(0), visibleArea(nullptr)
-@@ -400,6 +570,19 @@ bool QQuickFlickablePrivate::flick(AxisData &data, qreal minExtent, qreal maxExt
+@@ -400,6 +572,19 @@ bool QQuickFlickablePrivate::flick(AxisData &data, qreal minExtent, qreal maxExt
                  v = maxVelocity;
          }
  
@@ -222,7 +224,7 @@ index d19ae18..4c9bcb9 100644
          qreal accel = eventType == QEvent::Wheel ? wheelDeceleration : deceleration;
          qCDebug(lcFlickable) << "choosing deceleration" << accel << "for" << eventType;
          // adjust accel so that we hit a full pixel
-@@ -484,9 +667,7 @@ void QQuickFlickablePrivate::adjustContentPos(AxisData &data, qreal toPos)
+@@ -484,9 +669,7 @@ void QQuickFlickablePrivate::adjustContentPos(AxisData &data, qreal toPos)
                  q->movementStarting();
                  data.fixingUp = true;
              } else {
@@ -233,7 +235,7 @@ index d19ae18..4c9bcb9 100644
                  data.fixingUp = true;
              }
          }
-@@ -495,6 +676,7 @@ void QQuickFlickablePrivate::adjustContentPos(AxisData &data, qreal toPos)
+@@ -495,6 +678,7 @@ void QQuickFlickablePrivate::adjustContentPos(AxisData &data, qreal toPos)
  
  void QQuickFlickablePrivate::resetTimeline(AxisData &data)
  {
@@ -241,7 +243,7 @@ index d19ae18..4c9bcb9 100644
      timeline.reset(data.move);
      if (data.transitionToBounds)
          data.transitionToBounds->stopTransition();
-@@ -502,6 +684,8 @@ void QQuickFlickablePrivate::resetTimeline(AxisData &data)
+@@ -502,6 +686,8 @@ void QQuickFlickablePrivate::resetTimeline(AxisData &data)
  
  void QQuickFlickablePrivate::clearTimeline()
  {
@@ -250,7 +252,7 @@ index d19ae18..4c9bcb9 100644
      timeline.clear();
      if (hData.transitionToBounds)
          hData.transitionToBounds->stopTransition();
-@@ -1150,6 +1334,11 @@ void QQuickFlickablePrivate::handlePressEvent(QPointerEvent *event)
+@@ -1150,6 +1336,11 @@ void QQuickFlickablePrivate::handlePressEvent(QPointerEvent *event)
  {
      Q_Q(QQuickFlickable);
      timer.start();
@@ -262,7 +264,7 @@ index d19ae18..4c9bcb9 100644
      if (interactive && timeline.isActive()
          && ((qAbs(hData.smoothVelocity.value()) > RetainGrabVelocity && !hData.fixingUp && !hData.inOvershoot)
              || (qAbs(vData.smoothVelocity.value()) > RetainGrabVelocity && !vData.fixingUp && !vData.inOvershoot))) {
-@@ -1307,7 +1496,7 @@ void QQuickFlickablePrivate::drag(qint64 currentTimestamp, QEvent::Type eventTyp
+@@ -1307,7 +1498,7 @@ void QQuickFlickablePrivate::drag(qint64 currentTimestamp, QEvent::Type eventTyp
                          overshoot = QML_FLICK_OVERSHOOT * effectiveDevicePixelRatio() * EaseOvershoot(overshoot / QML_FLICK_OVERSHOOT / effectiveDevicePixelRatio());
                          newY = minY + overshoot;
                      } else {
@@ -271,7 +273,7 @@ index d19ae18..4c9bcb9 100644
                      }
                  } else if (newY < maxY && maxY - minY <= 0) {
                      // Overshoot beyond the bottom.  But don't wait for momentum phase to end before returning to bounds.
-@@ -1323,7 +1512,7 @@ void QQuickFlickablePrivate::drag(qint64 currentTimestamp, QEvent::Type eventTyp
+@@ -1323,7 +1514,7 @@ void QQuickFlickablePrivate::drag(qint64 currentTimestamp, QEvent::Type eventTyp
                          overshoot = QML_FLICK_OVERSHOOT * effectiveDevicePixelRatio() * EaseOvershoot(overshoot / QML_FLICK_OVERSHOOT / effectiveDevicePixelRatio());
                          newY = maxY - overshoot;
                      } else {
@@ -280,7 +282,7 @@ index d19ae18..4c9bcb9 100644
                      }
                  }
              }
-@@ -1380,7 +1569,7 @@ void QQuickFlickablePrivate::drag(qint64 currentTimestamp, QEvent::Type eventTyp
+@@ -1380,7 +1571,7 @@ void QQuickFlickablePrivate::drag(qint64 currentTimestamp, QEvent::Type eventTyp
                          overshoot = QML_FLICK_OVERSHOOT * effectiveDevicePixelRatio() * EaseOvershoot(overshoot / QML_FLICK_OVERSHOOT / effectiveDevicePixelRatio());
                          newX = minX + overshoot;
                      } else {
@@ -289,7 +291,7 @@ index d19ae18..4c9bcb9 100644
                      }
                  } else if (newX < maxX && maxX - minX <= 0) {
                      // Overshoot beyond the right.  But don't wait for momentum phase to end before returning to bounds.
-@@ -1396,7 +1585,7 @@ void QQuickFlickablePrivate::drag(qint64 currentTimestamp, QEvent::Type eventTyp
+@@ -1396,7 +1587,7 @@ void QQuickFlickablePrivate::drag(qint64 currentTimestamp, QEvent::Type eventTyp
                          overshoot = QML_FLICK_OVERSHOOT * effectiveDevicePixelRatio() * EaseOvershoot(overshoot / QML_FLICK_OVERSHOOT / effectiveDevicePixelRatio());
                          newX = maxX - overshoot;
                      } else {
@@ -298,7 +300,7 @@ index d19ae18..4c9bcb9 100644
                      }
                  }
              }
-@@ -1462,6 +1651,8 @@ void QQuickFlickablePrivate::handleMoveEvent(QPointerEvent *event)
+@@ -1462,6 +1653,8 @@ void QQuickFlickablePrivate::handleMoveEvent(QPointerEvent *event)
      qint64 currentTimestamp = computeCurrentTime(event);
      const auto &firstPoint = event->points().first();
      const auto &pos = firstPoint.position();
@@ -307,7 +309,7 @@ index d19ae18..4c9bcb9 100644
      const QVector2D deltas = QVector2D(pos - q->mapFromGlobal(firstPoint.globalPressPosition()));
      const QVector2D velocity = firstPointLocalVelocity(event);
      bool overThreshold = false;
-@@ -1545,7 +1736,13 @@ void QQuickFlickablePrivate::handleReleaseEvent(QPointerEvent *event)
+@@ -1545,7 +1738,13 @@ void QQuickFlickablePrivate::handleReleaseEvent(QPointerEvent *event)
          canBoost = true;
      }
  
@@ -322,7 +324,7 @@ index d19ae18..4c9bcb9 100644
      const int flickThreshold = QGuiApplicationPrivate::platformTheme()->themeHint(QPlatformTheme::FlickStartDistance).toInt();
  
      bool anyPointGrabbed = event->points().constEnd() !=
-@@ -2186,7 +2383,7 @@ void QQuickFlickablePrivate::viewportAxisMoved(AxisData &data, qreal minExtent,
+@@ -2186,7 +2385,7 @@ void QQuickFlickablePrivate::viewportAxisMoved(AxisData &data, qreal minExtent,
          }
      }
  
