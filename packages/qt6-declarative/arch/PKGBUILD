@@ -6,7 +6,9 @@
 # built from Qt's release archive, with touch flicks as on a tablet in every
 # Qt Quick app (../patches/0001): no flick speed limit, a short coast after
 # each flick, flicks in a row build speed, content dragged past an edge
-# stretches with growing resistance and springs back. Qt's private classes
+# stretches with growing resistance and springs back. Touches and clicks that
+# reach a window more than 0.5 s late (it hung) are dropped, not replayed
+# (../patches/0002). Qt's private classes
 # keep their layout, so modules built against Arch's package still load.
 #
 # QtQuick uses Qt's private API: it must be qt6-base's exact version. The
@@ -42,9 +44,11 @@ optdepends=('qt6-svg: for QtQuickVectorImage and svgtoqml')
 groups=(qt6)
 _pkgfn=qtdeclarative-everywhere-src-$pkgver
 source=(https://download.qt.io/official_releases/qt/${pkgver%.*}/$pkgver/submodules/$_pkgfn.tar.xz
-        0001-flickable-touch-flicks-as-on-a-tablet.patch)
+        0001-flickable-touch-flicks-as-on-a-tablet.patch
+        0002-no-replay-of-old-touches.patch)
 sha256sums=('91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc'
-            '59cf146a41a39ae4a4157f8bc857b933a91ff265d3c6271509e5347fdbddb9b8')
+            '59cf146a41a39ae4a4157f8bc857b933a91ff265d3c6271509e5347fdbddb9b8'
+            '5cfd3fbee77bceecc44c95833373e7f43f1e53fb2bba5002186a5067ac2871b8')
 
 prepare() {
   cd $_pkgfn
