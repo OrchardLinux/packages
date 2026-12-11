@@ -27,6 +27,10 @@ fi
 for name in $kernels; do
   apk add "$name"
   apk info -e "$name"
+  # The kernel package brings the repository's key: a system with orchard's kernel trusts it.
+  for key in /repo/keys/*.rsa.pub; do
+    apk info -q --who-owns "/etc/apk/keys/${key##*/}" | grep -qx "$name"
+  done
   # Layers from orchard 0.4 on carry the script; the trigger skips it where it is missing.
   if [ -x /usr/lib/orchard/boot-entries ]; then
     apk info -q --who-owns /usr/lib/orchard/boot-entries | grep -q "$name"
@@ -34,6 +38,8 @@ for name in $kernels; do
   fi
   [ ! -e /boot/loader ]
   apk del "$name"
+  # Removed with the package; the next one comes from the same repository.
+  cp /repo/keys/*.rsa.pub /etc/apk/keys/
   [ ! -e /usr/lib/modules/.orchard-saved ]
   if ls /usr/lib/modules/*/.orchard-kept >/dev/null 2>&1; then echo "$name kept a kernel" >&2; exit 1; fi
 done

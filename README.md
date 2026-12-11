@@ -105,9 +105,18 @@ echo https://github.com/OrchardLinux/packages/releases/download >> /etc/apk/repo
 apk update
 ```
 
-A system that added the repository without the key (with `--allow-untrusted`)
-needs the `wget` line: from apk-tools 3.0.12 on, every apk command stops with
-`Refusing to use untrusted repository indexes` until the key is there.
+orchard's kernel packages (`linux-orchard-*`) install the key too, so a
+system the Orchard installer set up trusts the repository from the start. A
+system that took its kernel package before the key existed gets it with one
+upgrade, the last one that needs the flag:
+
+```sh
+apk upgrade --allow-untrusted
+```
+
+Until then, from apk-tools 3.0.12 on, every apk command without the flag stops
+with `Refusing to use untrusted repository indexes`. The key belongs to the
+kernel package: removing every kernel package removes it too.
 
 apk asks for `SERVER/ARCH/APKINDEX.tar.gz`, so each architecture's apk
 repository is the release named after it (`aarch64`, `armv7`).

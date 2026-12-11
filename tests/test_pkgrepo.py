@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
@@ -72,7 +73,18 @@ class Recipes(unittest.TestCase):
             self.assertEqual(pkgrepo.recipe(name, 'alpine')['arch'], [alpine])
             version = pkgrepo.pin(name)['orchard']
             self.assertEqual(pkgrepo.recipe(name)['version'], version + '-1')
-            self.assertEqual(pkgrepo.recipe(name, 'alpine')['version'], version + '-r0')
+            self.assertRegex(pkgrepo.recipe(name, 'alpine')['version'], rf'^{re.escape(version)}-r[0-9]+$')
+
+    def test_every_alpine_kernel_package_installs_the_repository_key(self):
+        # A system with orchard's kernel trusts the repository: apk refuses an index it does not trust.
+        key = next((ROOT / 'keys').glob('*.rsa.pub'))
+        digest = hashlib.sha512(key.read_bytes()).hexdigest()
+        for path in sorted((ROOT / 'packages').glob('linux-orchard-*/alpine/APKBUILD')):
+            text = path.read_text()
+            self.assertIn(f'\n_key={key.name}\n', text, path)
+            self.assertIn('\t$_key"', text, path)
+            self.assertIn('install -Dm644 "$srcdir/$_key" "$pkgdir/etc/apk/keys/$_key"', text, path)
+            self.assertIn(f'{digest}  $_key\n', text, path)
 
     def test_every_kernel_package_runs_the_same_hooks_and_trigger(self):
         first = ROOT / 'packages/linux-orchard-apple-16k'
