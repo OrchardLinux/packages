@@ -632,7 +632,7 @@ class QtFollowsArch(unittest.TestCase):
     def test_the_same_version_or_only_a_new_arch_pkgrel_moves_nothing(self):
         moved, built, _, calls = self.follow('6.12.1-3')
         self.assertFalse(moved)
-        self.assertEqual(built['version'], '1:6.12.1-1')
+        self.assertEqual(built['pkgver'], '6.12.1')
         self.assertFalse(any(url.endswith('.tar.xz') for url in calls))
 
     def test_the_next_mirror_answers_when_one_does_not(self):
