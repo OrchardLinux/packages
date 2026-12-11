@@ -1,24 +1,40 @@
 #!/usr/bin/env bash
-# Inside the aarch64 container (ci/build-package NATIVE_CLANG=1 starts it):
-# put Arch Linux ARM's 64-bit clang and lld, with the libraries they load, into
-# /native (usr/bin, usr/lib, and clang's own headers in usr/lib/clang).
+# Inside a container of the host's own architecture (ci/build-package
+# NATIVE_CLANG=1 starts it: Arch Linux ARM's aarch64 on an arm64 host, Arch
+# Linux on an x86_64 one): put that distribution's clang, lld and bash, with
+# the libraries they load and their dynamic loader, into /native (usr/bin,
+# usr/lib, and clang's own headers in usr/lib/clang).
 #
-# The armv7h build container mounts that directory and compiles with it
-# (ci/container-build): the 64-bit kernel runs these programs directly, also
-# where it runs the 32-bit container under qemu-arm. Clang is a cross-compiler
-# by nature; it takes the armv7h container's headers, GCC runtime and
-# libraries as its system.
+# The build container of the target architecture copies that directory to
+# /opt/orchard-native and runs the programs from there (ci/container-build):
+# the kernel runs them directly, also where it runs that container under qemu
+# (a 32-bit container on an arm64 CPU without 32-bit mode; an ARM container on
+# an x86_64 host). So each program names its loader and libraries there
+# (patchelf): nothing of the target system is in their way, and nothing they
+# start inherits a library path. Clang is a cross-compiler by nature; it takes
+# the build container's headers, GCC runtime and libraries as its system.
+# bash runs makepkg in a local build, which emulated takes many seconds to
+# start.
 set -euo pipefail
 : "${ORCHARD_ARCH:?}"
-[[ $ORCHARD_ARCH == aarch64 ]]
-bash /repo/ci/prepare-pacman
-pacman-download -S --noconfirm --needed clang lld
-pacman -S --noconfirm --needed clang lld
+case "$ORCHARD_ARCH" in
+  aarch64)
+    bash /repo/ci/prepare-pacman
+    pacman-download -S --noconfirm --needed clang lld patchelf ;;
+  native-x86_64)
+    sed -i '/^DownloadUser = /d; /^DisableSandbox/d; /^CheckSpace/a DisableSandboxFilesystem\nDisableSandboxSyscalls' /etc/pacman.conf
+    pacman-key --init >/dev/null
+    pacman-key --populate archlinux >/dev/null
+    pacman -Sy --noconfirm ;;
+  *) echo "ci/container-native-clang: no native compilers for $ORCHARD_ARCH" >&2; exit 2 ;;
+esac
+pacman -S --noconfirm --needed clang lld patchelf
 
 out=/native
+place=/opt/orchard-native
 mkdir -p "$out/usr/bin" "$out/usr/lib"
-# The programs: clang, clang++ and ld.lld are links to these two.
-programs=("$(readlink -f /usr/bin/clang)" "$(readlink -f /usr/bin/ld.lld)")
+# The programs: clang, clang++ and ld.lld are links to the first two.
+programs=("$(readlink -f /usr/bin/clang)" "$(readlink -f /usr/bin/ld.lld)" "$(readlink -f /usr/bin/bash)")
 cp -a /usr/bin/clang /usr/bin/clang++ /usr/bin/ld.lld "${programs[@]}" "$out/usr/bin/"
 # Clang's resource directory (its own headers): found beside the program.
 cp -a /usr/lib/clang "$out/usr/lib/"
@@ -27,7 +43,16 @@ ldd "${programs[@]}" | awk '$2 == "=>" { print $3 } $1 ~ /^\/.*ld-linux/ { print
   while read -r library; do
     cp -L "$library" "$out/usr/lib/$(basename "$library")"
   done
-test -e "$out/usr/lib/ld-linux-aarch64.so.1"
-LD_LIBRARY_PATH=$out/usr/lib "$out/usr/bin/clang" --version
-LD_LIBRARY_PATH=$out/usr/lib "$out/usr/bin/ld.lld" --version
+loader=$(ldd "${programs[0]}" | awk '$1 ~ /^\/.*ld-linux/ { print $1 }' | head -n 1)
+loader=$(basename "$loader")
+test -e "$out/usr/lib/$loader"
+# DT_RPATH (--force-rpath), not RUNPATH: it holds for the libraries' own needs too.
+for program in "${programs[@]}"; do
+  patchelf --set-interpreter "$place/usr/lib/$loader" --force-rpath --set-rpath "$place/usr/lib" \
+    "$out/usr/bin/$(basename "$program")"
+done
+run() { "$out/usr/lib/$loader" --library-path "$out/usr/lib" "$@"; }
+run "$out/usr/bin/clang" --version
+run "$out/usr/bin/ld.lld" --version
+run "$out/usr/bin/bash" -c 'echo "bash $BASH_VERSION"'
 du -sh "$out"

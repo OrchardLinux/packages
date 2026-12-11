@@ -333,6 +333,47 @@ packages have a recipe here that the published repository lacks, and builds thos
 with `ci/build-package` (`OUT`: where the package goes, `LOCAL_REPO`: the ones built
 before it, which it builds against).
 
+### Working on Mesa
+
+A local build of Mesa (any `ci/build-package` run outside CI, so every
+`orchard build --packages`) keeps what makes the next one fast
+(`tools/pkgrepo` `KEEP_BUILD`; `ci/build-package` says how):
+
+- its **builder image** (`localhost/orchard-packages-builder:mesa-ARCH-…`), the
+  container fully updated with everything the recipe needs, made again once a
+  day or when the recipe needs other packages;
+- its **build directory** (the volume `orchard-packages-build-mesa-ARCH`): the
+  recipe configures it again only when its options change, and ninja compiles
+  only the files that changed;
+- its **compiler cache** (the volume `orchard-packages-ccache-mesa-ARCH`), for
+  whatever the build directory cannot keep (a new pin, other options).
+
+On an M4 Pro Mac (aarch64, Podman), a first build takes about 4 minutes, the
+same build again about 5 seconds, and after a one-file change about 9. On an
+x86_64 PC (GitHub's 4-core runner), where every build used to take about 80
+minutes: a first build 13 to 28 minutes, the same build again 37 seconds
+(armv7h) to 47–61 seconds (aarch64), a change to a driver's file 38 to 63.
+
+Where the container runs under emulation (an x86_64 PC, which emulates both
+architectures, or an arm64 CPU without 32-bit mode for armv7h), Mesa compiles
+and links with the host's own clang and lld, which the kernel runs directly
+(`ci/container-native-clang`), instead of the container's GCC under qemu.
+
+To build Mesa from your own checkout of
+[OrchardLinux/mesa](https://github.com/OrchardLinux/mesa) instead of the commit
+the recipe pins, name it in `ORCHARD_PACKAGE_SOURCE`; every change to the
+checkout builds the package again, compiling just what changed:
+
+```sh
+cd omarchy-a
+ORCHARD_PACKAGE_SOURCE=mesa=$HOME/src/mesa orchard build --packages ../packages
+```
+
+The package keeps the recipe's version. To free the space afterwards:
+`podman volume rm orchard-packages-build-mesa-aarch64 orchard-packages-ccache-mesa-aarch64`
+and `podman rmi $(podman images -q localhost/orchard-packages-builder)`.
+`KEEP_BUILD=0` builds as CI does.
+
 ## License
 
 GPL-2.0-or-later for this repository's own files ([LICENSE](LICENSE)). The

@@ -191,7 +191,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(timeouts['labwc'], 90)
         self.assertEqual(timeouts['mesa'], 300)
         # WebKit gets all GitHub gives a hosted job, and a compiler cache.
-        self.assertEqual(timeouts['wpewebkit'], 360)
+        self.assertEqual(timeouts['wpewebkit'], 150)
         caches = {b['package']: b['ccache'] for b in builds}
         self.assertFalse(caches['labwc'])
         self.assertTrue(caches['mesa'])
@@ -328,6 +328,30 @@ class Local(unittest.TestCase):
         rows, _ = self.run_local(self.current(), recorded)
         self.assertEqual([name for name, row in rows.items() if row['build']], ['wlroots0.20'])
 
+
+    def test_a_source_tree_builds_its_package_again_after_each_change(self):
+        # ORCHARD_PACKAGE_SOURCE: Mesa from a developer's tree. Its state is in the key, so the
+        # distribution's build cache never takes the package of an older state of the tree.
+        with tempfile.TemporaryDirectory() as tree:
+            (Path(tree) / 'meson.build').write_text('project()\n')
+            with mock.patch.dict('os.environ', {'ORCHARD_PACKAGE_SOURCE': f'mesa={tree}'}):
+                rows, _ = self.run_local(self.current())
+                self.assertTrue(rows['mesa']['build'])
+                self.assertFalse(rows['labwc']['build'])
+                self.assertNotEqual(rows['mesa']['recipe'], pkgrepo.recipe_digest('mesa'))
+                (Path(tree) / 'meson.build').write_text('project(changed)\n')
+                again, _ = self.run_local(self.current())
+                self.assertNotEqual(again['mesa']['recipe'], rows['mesa']['recipe'])
+            # Only a package that keeps its build takes a tree.
+            with mock.patch.dict('os.environ', {'ORCHARD_PACKAGE_SOURCE': f'labwc={tree}'}), \
+                    self.assertRaises(SystemExit):
+                self.run_local(self.current())
+
+    def test_traits_say_which_builds_are_kept(self):
+        output = io.StringIO()
+        with mock.patch('sys.stdout', output):
+            pkgrepo.traits(SimpleNamespace(name='mesa'))
+        self.assertEqual(json.loads(output.getvalue()), {'ccache': True, 'keep_build': True})
 
 KERNELS = ('linux-orchard-apple-16k', 'linux-orchard-apple-4k', 'linux-orchard-apple-armv7')
 
