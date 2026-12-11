@@ -141,8 +141,8 @@ jobs:
       - id: publish
         env:
           GH_TOKEN: ${{ github.token }}
-          # ORCHARD_SIGNING_KEY: not set yet, pacman's repository is unsigned (docs/signing.md). ORCHARD_APK_KEY: required.
-          ORCHARD_SIGNING_KEY: ${{ secrets.ORCHARD_SIGNING_KEY }}
+          # Both required (docs/signing.md): pacman's signed copies, apk's indexes.
+          ORCHARD_PACMAN_KEY: ${{ secrets.ORCHARD_PACMAN_KEY }}
           ORCHARD_APK_KEY: ${{ secrets.ORCHARD_APK_KEY }}
           DROPS: ${{ needs.plan.outputs.any != 'true' && 'true' || 'false' }}
         run: |
