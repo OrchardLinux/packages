@@ -1,7 +1,31 @@
 # Signing the repository
 
-The repository is published unsigned today. This is what is left to do, in
-order. Step 1 is Henrik's alone: the primary key must never exist on a machine
+## Alpine (apk): signed
+
+apk indexes are signed with one RSA key. Its public half is
+`keys/orchardlinux-packages-6b1bb147.rsa.pub`; tablets trust it in `/etc/apk/keys/` (README). Its private half
+is the secret `ORCHARD_APK_KEY`, which only CI holds: it was generated straight
+into the secret and exists nowhere else.
+
+- `ci/publish` signs every index with it, refuses to run without it or when
+  it is not the private half of `keys/*.rsa.pub`, and signs an index again
+  that carries another signature, even when nothing of its architecture
+  changed.
+- `ci/container-build-alpine` signs the packages with it too. apk takes a
+  package by the checksum in the signed index, so a package signed with
+  another key (an older build, a fork's pull request) installs all the same.
+- `ci/container-verify-alpine` trusts only `keys/*.rsa.pub`: no
+  `--allow-untrusted`.
+
+Replacing the key: generate a new one straight into the secret
+(`openssl genrsa 4096 | tee >(gh secret set ORCHARD_APK_KEY --repo OrchardLinux/packages) | openssl rsa -pubout > keys/orchardlinux-packages-$(printf %x $(date +%s)).rsa.pub`),
+remove the old file from `keys/`, push. Tablets need the new public key
+before the next publish (the old one can stay in their `/etc/apk/keys`).
+
+## Arch Linux ARM (pacman)
+
+The pacman repository is published unsigned today. This is what is left to
+do, in order. Step 1 is Henrik's alone: the primary key must never exist on a machine
 that runs CI or agents.
 
 ## What is in place

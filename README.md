@@ -95,12 +95,19 @@ has the steps that remain and the entry to use afterwards.
 `gpu-probe` is at `/usr/lib/orchard/gpu-probe`; `/usr/lib/omarchy-a/gpu-probe`
 links to it for omarchy-a's login session.
 
-On Alpine (minimal-linux), unsigned for now too, so apk needs `--allow-untrusted`:
+On Alpine (minimal-linux) the apk index is signed, and apk refuses an index
+whose key it does not trust. Add the key once, then the repository:
 
 ```sh
+wget -O /etc/apk/keys/orchardlinux-packages-6b1bb147.rsa.pub \
+  https://raw.githubusercontent.com/OrchardLinux/packages/main/keys/orchardlinux-packages-6b1bb147.rsa.pub
 echo https://github.com/OrchardLinux/packages/releases/download >> /etc/apk/repositories
-apk update --allow-untrusted
+apk update
 ```
+
+A system that added the repository without the key (with `--allow-untrusted`)
+needs the `wget` line: from apk-tools 3.0.12 on, every apk command stops with
+`Refusing to use untrusted repository indexes` until the key is there.
 
 apk asks for `SERVER/ARCH/APKINDEX.tar.gz`, so each architecture's apk
 repository is the release named after it (`aarch64`, `armv7`).
@@ -124,7 +131,7 @@ the `[orchard-edge]` entry. It is signed like `[orchard]` (the same key, once
 it exists: docs/signing.md).
 
 A test tablet installed before kernel packages takes its kernel package once with
-`pacman -S --overwrite '/usr/*' linux-orchard-PLATFORM` (Alpine: `apk add --allow-untrusted linux-orchard-PLATFORM`).
+`pacman -S --overwrite '/usr/*' linux-orchard-PLATFORM` (Alpine: `apk add linux-orchard-PLATFORM`).
 
 ## iOS
 
@@ -289,8 +296,9 @@ from it and a clean `pacman -Dk`. A fresh Alpine container per architecture
 does the same with the apk repository. The kernel packages, which conflict,
 go one at a time, and on those containers, which the Orchard installer did not
 set up, their hooks have to leave `/boot` and `/usr/lib/modules` alone. apk
-indexes are signed with `ORCHARD_APK_KEY` once it exists, until then with a
-key made for each publish.
+indexes are signed with `ORCHARD_APK_KEY`, the private half of `keys/*.rsa.pub`
+(docs/signing.md); every publish signs an index again that carries another
+key's signature, and the Alpine containers trust only that key.
 
 **Builders.** GitHub's free arm64 runners. Alpine packages build with abuild in
 Alpine's official image (the release minimal-linux uses), `armv7` in its

@@ -518,6 +518,22 @@ class Publish(unittest.TestCase):
             self.assertEqual(pkgrepo.entries(apkindex([('linux-orchard-apple-16k', '0.4.0-r0')], signed), 'alpine'),
                              {'linux-orchard-apple-16k': ('0.4.0-r0', 'linux-orchard-apple-16k-0.4.0-r0.apk')})
 
+    def test_an_apk_index_signed_again_keeps_the_index_apk_wrote(self):
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory, 'APKINDEX.tar.gz')
+            unsigned = apkindex([('linux-orchard-apple-16k', '0.4.0-r0')], False)
+            index.write_bytes(apkindex([('linux-orchard-apple-16k', '0.4.0-r0')]))
+            with mock.patch('sys.stdout', new=io.StringIO()) as out:
+                pkgrepo.apk_signer(SimpleNamespace(index=str(index)))
+            self.assertEqual(out.getvalue(), 'orchard.rsa.pub\n')
+            pkgrepo.apk_unsign(SimpleNamespace(index=str(index)))
+            self.assertEqual(index.read_bytes(), unsigned)
+            with mock.patch('sys.stdout', new=io.StringIO()) as out:
+                pkgrepo.apk_signer(SimpleNamespace(index=str(index)))
+            self.assertEqual(out.getvalue(), '')
+            with self.assertRaises(SystemExit):
+                pkgrepo.apk_unsign(SimpleNamespace(index=str(index)))
+
     def test_apk_files_of_neither_index_go(self):
         with tempfile.TemporaryDirectory() as directory:
             new, old = Path(directory, 'new'), Path(directory, 'old')
