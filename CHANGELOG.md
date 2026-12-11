@@ -14,6 +14,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## 2026-12-11
 
+### omarchy-a 0.5.0-3, omarchy-a-dev
+
+- Installs what the iPhone XR, XS and XS Max haptics need (`feedbackd`,
+  `alsa-utils`, `libpipewire`), so the Taptic Engine buzzes for programs
+  that ask for a vibration.
+
 ### omarchy-a 0.5.0-2, omarchy-a-dev
 
 - Thai, Chinese, Japanese, Korean, Hindi and the other scripts DejaVu lacks
