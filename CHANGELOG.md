@@ -12,6 +12,8 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+## 2026-12-11
+
 ### omarchy-a 0.5.0-2, omarchy-a-dev
 
 - Thai, Chinese, Japanese, Korean, Hindi and the other scripts DejaVu lacks
