@@ -462,10 +462,11 @@ def source_trees():
 
 
 def tree_digest(directory):
-    """A source tree's state, as a build of it sees it: every file's path, size and time (not .git)."""
+    """A source tree's state, as a build of it sees it: every file's path, size and time (not .git, nor the
+    build kept in its .orchard-out)."""
     entries = hashlib.sha256()
     for top, dirs, files in os.walk(directory):
-        dirs[:] = sorted(d for d in dirs if d != '.git')
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (d == '.orchard-out' and Path(top) == Path(directory)))
         for file in sorted(files):
             path = Path(top, file)
             info = path.lstat()

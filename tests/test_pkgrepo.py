@@ -342,6 +342,11 @@ class Local(unittest.TestCase):
                 (Path(tree) / 'meson.build').write_text('project(changed)\n')
                 again, _ = self.run_local(self.current())
                 self.assertNotEqual(again['mesa']['recipe'], rows['mesa']['recipe'])
+                # The build kept in the tree's .orchard-out is not the tree's state.
+                (Path(tree) / '.orchard-out/packages/mesa-aarch64').mkdir(parents=True)
+                (Path(tree) / '.orchard-out/packages/mesa-aarch64/build.ninja').write_text('built\n')
+                kept, _ = self.run_local(self.current())
+                self.assertEqual(kept['mesa']['recipe'], again['mesa']['recipe'])
             # Only a package that keeps its build takes a tree.
             with mock.patch.dict('os.environ', {'ORCHARD_PACKAGE_SOURCE': f'labwc={tree}'}), \
                     self.assertRaises(SystemExit):

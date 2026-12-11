@@ -19,8 +19,9 @@
 #                   build package NAME from the source tree DIR (a checkout of
 #                   its source, such as OrchardLinux/mesa) in place of the one
 #                   the recipe pins; packages that keep their build only
-#                   (below). The package keeps the recipe's version. tools/pkgrepo
-#                   local reads it too, so `orchard build --packages` builds it.
+#                   (below). The package keeps the recipe's version, and its
+#                   kept build stays in DIR/.orchard-out/. tools/pkgrepo local
+#                   reads it too; `orchard build --mesa DIR` sets it.
 #
 # Outside CI (no CI in the environment), an Arch package whose builds are
 # long (tools/pkgrepo traits: keep_build; Mesa) keeps what makes a second
@@ -34,6 +35,8 @@
 #     the recipe's sources, extracted again only when the recipe changes, and
 #     the build tree, where ninja compiles only what changed;
 #   - its compiler cache, in the volume orchard-packages-ccache-PACKAGE-ARCH.
+# Built from a tree (ORCHARD_PACKAGE_SOURCE), the build directory and the
+# compiler cache are in the tree instead: TREE/.orchard-out/packages/PACKAGE-ARCH/.
 # KEEP_BUILD=0 builds it the CI's way instead. To free the space:
 #   podman volume rm orchard-packages-build-mesa-aarch64 orchard-packages-ccache-mesa-aarch64
 #   podman rmi $(podman images -q 'localhost/orchard-packages-builder')
@@ -99,7 +102,21 @@ if [[ $keep == 0 ]]; then
 fi
 
 engine=$("$here/container" --engine)
-mounts+=(-v "orchard-packages-ccache-$package-$arch:/ccache")
+# A build from a source tree keeps its build directory and compiler cache in
+# the tree, in .orchard-out/packages/PACKAGE-ARCH/ (which git ignores, by the
+# .gitignore there), as orchard keeps a kernel tree's build: deleting the tree
+# or its .orchard-out frees it. The recipe's own source keeps them in volumes.
+if [[ -n $tree ]]; then
+  tree=$(cd "$tree" && pwd)
+  kept=$tree/.orchard-out/packages/$package-$arch
+  mkdir -p "$kept/build" "$kept/ccache"
+  [[ -f $tree/.orchard-out/.gitignore ]] || printf '*\n' > "$tree/.orchard-out/.gitignore"
+  mounts+=(-v "$kept/ccache:/ccache:z" -e ORCHARD_KEPT_IN_HOST=1)
+  kept_build=(-v "$kept/build:/build/$package:z")
+else
+  mounts+=(-v "orchard-packages-ccache-$package-$arch:/ccache")
+  kept_build=(-v "orchard-packages-build-$package-$arch:/build/$package")
+fi
 # The builder image: what makes it, the packages the recipe needs, today.
 needs=$(cd "$repo/packages/$package/arch" && bash -c 'source ./PKGBUILD >/dev/null 2>&1
   for list in depends makedepends checkdepends; do
@@ -109,7 +126,8 @@ key=$( {
   cat "$here/container-build" "$here/prepare-pacman" "$here/tablet-repos" "$here/pacman-download" \
     "$here/rank-mirrors" "$here/containers.json" "$here/container-native-clang"
   echo "$needs" "${NATIVE_CLANG:-}" "$(date -u +%F)"
-  [[ -z ${LOCAL_REPO:-} ]] || (cd "$LOCAL_REPO" && ls -l -- *.pkg.tar.zst 2>/dev/null)
+  # An empty LOCAL_REPO (nothing built before this package) lists nothing, and is no failure.
+  [[ -z ${LOCAL_REPO:-} ]] || (cd "$LOCAL_REPO" && ls -l -- *.pkg.tar.zst 2>/dev/null) || true
 } | shasum -a 256 | cut -c1-16)
 image=localhost/orchard-packages-builder:$package-$arch-$key
 if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
@@ -129,6 +147,6 @@ if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
     while read -r old; do "$engine" rmi "$old" >/dev/null || true; done
   mounts=("${build_mounts[@]}")
 fi
-mounts+=(-v "orchard-packages-build-$package-$arch:/build/$package" -e ORCHARD_STAGE=build)
-[[ -z $tree ]] || mounts+=(-v "$(cd "$tree" && pwd):/source:ro,z")
+mounts+=("${kept_build[@]}" -e ORCHARD_STAGE=build)
+[[ -z $tree ]] || mounts+=(-v "$tree:/source:ro,z")
 CONTAINER_IMAGE=$image "$here/container" "$arch" "${mounts[@]}" -- bash /repo/ci/container-build "$package" "$version"
