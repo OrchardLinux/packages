@@ -1,0 +1,69 @@
+# Maintainer: Antonio Rojas <arojas@archlinux.org>
+# Maintainer: Felix Yan <felixonmars@archlinux.org>
+# Contributor: Andrea Scarpino <andrea@archlinux.org>
+#
+# Orchard: Arch's qt6-declarative 6.12.1-1 (gitlab.archlinux.org packaging),
+# built from Qt's release archive, with touch flicks as on a tablet in every
+# Qt Quick app (../patches/0001): no flick speed limit, a short coast after
+# each flick, flicks in a row build speed, content dragged past an edge
+# stretches with growing resistance and springs back. Qt's private classes
+# keep their layout, so modules built against Arch's package still load.
+#
+# QtQuick uses Qt's private API: it must be qt6-base's exact version. The
+# depends pin says so, so pacman refuses a qt6-base update that this package
+# has not followed yet instead of mixing versions. Nobody bumps this recipe by
+# hand: the follow-sources workflow (tools/pkgrepo bump, arch_follow) moves
+# pkgver to Arch Linux ARM's qt6-base version once Qt's archive matches its
+# published SHA-256 and the patches apply. The epoch puts it above Arch's.
+
+pkgname=qt6-declarative
+epoch=1
+pkgver=6.12.1
+pkgrel=1
+arch=(aarch64 armv7h)
+url='https://www.qt.io'
+license=(GPL-3.0-only
+         LGPL-3.0-only
+         LicenseRef-Qt-Commercial
+         Qt-GPL-exception-1.0)
+pkgdesc='Classes for QML and JavaScript languages (Orchard: touch flicks as on a tablet)'
+depends=(glibc
+         libgcc
+         libstdc++
+         "qt6-base=$pkgver")
+makedepends=(cmake
+             ninja
+             python
+             qt6-languageserver
+             qt6-shadertools
+             qt6-svg
+             vulkan-headers)
+optdepends=('qt6-svg: for QtQuickVectorImage and svgtoqml')
+groups=(qt6)
+_pkgfn=qtdeclarative-everywhere-src-$pkgver
+source=(https://download.qt.io/official_releases/qt/${pkgver%.*}/$pkgver/submodules/$_pkgfn.tar.xz
+        0001-flickable-touch-flicks-as-on-a-tablet.patch)
+sha256sums=('91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc'
+            '7e0eb2127f32674aefa75956ed7500b9dd706baad0eefed4f9ea5e8aad866724')
+
+prepare() {
+  cd $_pkgfn
+  local file
+  for file in "${source[@]:1}"; do
+    patch --batch --fuzz=0 -p1 -i "$srcdir/$file"
+  done
+}
+
+build() {
+  cmake -B build -S $_pkgfn -G Ninja \
+    -DCMAKE_MESSAGE_LOG_LEVEL=STATUS \
+    -DCMAKE_CXX_FLAGS="$CXXFLAGS -ffat-lto-objects"
+  cmake --build build
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+
+  install -d "$pkgdir"/usr/share/licenses
+  ln -s /usr/share/licenses/qt6-base "$pkgdir"/usr/share/licenses/$pkgname
+}
