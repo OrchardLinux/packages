@@ -11,7 +11,9 @@
 #            LOCAL_REPO), taken ahead of the published [orchard]
 #   /native  the host's own clang and lld (ci/build-package NATIVE_CLANG)
 #   /source  a source tree to build in place of the recipe's (ci/build-package
-#            ORCHARD_PACKAGE_SOURCE; local builds of a package that keeps its build)
+#            ORCHARD_PACKAGE_SOURCE; local builds of a package that keeps its build),
+#            without its .orchard-out/, where the kept build of it then is
+#            (ORCHARD_KEPT_IN_HOST: /build/PACKAGE and /ccache are host directories)
 #
 # Local builds of a package that keeps its build (tools/pkgrepo traits) run
 # this twice, as ci/build-package says: ORCHARD_STAGE=prepare sets the
@@ -130,9 +132,27 @@ find "$source" -maxdepth 1 -type f ! -name source.json -exec cp -t "$build" {} +
 [[ ! -d $source/tests ]] || cp "$source"/tests/* "$build/"
 cp "$source"/arch/* "$build/"
 # A kept build is the builder's already; only what was copied just now is root's.
-if [[ $(stat -c %U "$build") != builder ]]; then chown -R builder: "$build"; else chown builder: "$build"/*; fi
 chown builder: /out
-[[ ! -d /ccache || $(stat -c %U /ccache) == builder ]] || chown -R builder: /ccache
+if [[ -n ${ORCHARD_KEPT_IN_HOST:-} ]]; then
+  # The kept build and compiler cache are the host's directories (a build from a
+  # source tree keeps them in it). Where the builder can write them already (Podman's
+  # VM on a Mac, rootless Podman's mapping of root), nothing changes hands; else they
+  # are the builder's for this build and go back to their owner after it, so that
+  # the person who owns the tree can still delete them.
+  restore=()
+  for dir in "$build" /ccache; do
+    runuser -u builder -- test -w "$dir" && continue
+    restore+=("$(stat -c %u:%g "$dir")" "$dir")
+    chown -R builder: "$dir"
+  done
+  if (( ${#restore[@]} )); then
+    trap 'for ((i = 0; i < ${#restore[@]}; i += 2)); do chown -R "${restore[i]}" "${restore[i+1]}"; done' EXIT
+  fi
+  chown builder: "$build"/* 2>/dev/null || true
+else
+  if [[ $(stat -c %U "$build") != builder ]]; then chown -R builder: "$build"; else chown builder: "$build"/*; fi
+  [[ ! -d /ccache || $(stat -c %U /ccache) == builder ]] || chown -R builder: /ccache
+fi
 cd "$build"
 test "$("${as_builder[@]}" bash -c 'source /etc/makepkg.conf; echo "$CARCH"')" = "$ORCHARD_ARCH"
 
@@ -176,7 +196,7 @@ else
     # In place of the recipe's tree: the one directory makepkg extracted.
     mapfile -t trees < <(find src -mindepth 1 -maxdepth 1 -type d ! -name 'build*')
     (( ${#trees[@]} == 1 )) || { echo "container-build: ORCHARD_PACKAGE_SOURCE needs a recipe with one source tree (src has: ${trees[*]})" >&2; exit 1; }
-    "${as_builder[@]}" rsync -a --delete --exclude=.git /source/ "${trees[0]}/"
+    "${as_builder[@]}" rsync -a --omit-dir-times --delete --exclude=.git --exclude=/.orchard-out /source/ "${trees[0]}/"
     echo "Built from ORCHARD_PACKAGE_SOURCE in place of ${trees[0]#src/}"
   fi
   "${as_builder[@]}" "${makepkg[@]}" --noconfirm --noextract

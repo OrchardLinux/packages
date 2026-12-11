@@ -361,17 +361,26 @@ and links with the host's own clang and lld, which the kernel runs directly
 
 To build Mesa from your own checkout of
 [OrchardLinux/mesa](https://github.com/OrchardLinux/mesa) instead of the commit
-the recipe pins, name it in `ORCHARD_PACKAGE_SOURCE`; every change to the
-checkout builds the package again, compiling just what changed:
+the recipe pins, run `orchard build` in it, or give it to a distribution's build:
 
 ```sh
-cd omarchy-a
-ORCHARD_PACKAGE_SOURCE=mesa=$HOME/src/mesa orchard build --packages ../packages
+cd ~/src/mesa && orchard build --device j71b       # Omarchy A with this Mesa
+cd omarchy-a && orchard build --mesa ~/src/mesa    # the same from the distribution
 ```
 
-The package keeps the recipe's version. To free the space afterwards:
-`podman volume rm orchard-packages-build-mesa-aarch64 orchard-packages-ccache-mesa-aarch64`
-and `podman rmi $(podman images -q localhost/orchard-packages-builder)`.
+(or `mesa = "~/src/mesa"` in `orchard.local.toml`). orchard passes the tree to
+the distribution's build as `ORCHARD_PACKAGE_SOURCE=mesa=DIR`, which
+`ci/build-package` and `tools/pkgrepo local` read: every change to the tree
+builds the package again, compiling just what changed. The package keeps the
+recipe's version. Built from a tree, the build directory and the compiler cache
+stay in the tree, in `.orchard-out/packages/mesa-ARCH/` (git ignores it there),
+not in the volumes; deleting that directory frees the space. Without a packages
+checkout beside the tree or the distribution, orchard uses one it keeps in its
+cache.
+
+To free the space of a build from the recipe's own source:
+`podman volume rm orchard-packages-build-mesa-aarch64 orchard-packages-ccache-mesa-aarch64`,
+and of the builder images `podman rmi $(podman images -q localhost/orchard-packages-builder)`.
 `KEEP_BUILD=0` builds as CI does.
 
 ## License
