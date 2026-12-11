@@ -1,0 +1,339 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 10:15:00 +0100
+Subject: [PATCH] scene: opt-in direct scan-out diagnostics and rotated transform feedback
+
+Add two default-off environment switches in types/scene/wlr_scene.c with
+no header or ABI changes:
+
+1. WLR_SCENE_DEBUG_SCANOUT=1: log at WLR_INFO whenever an output's direct
+   scan-out verdict or failing gate changes (G1 list_len + up to 4 scene
+   entries, G2-G5 locks/cursor, G6 transform mismatch, G7 color, G8 KMS
+   test failure with buffer format/modifier/stride/src/dst).
+2. WLR_SCENE_SCANOUT_TRANSFORM_FEEDBACK=1: on rotated outputs where
+   buffer->transform != output->transform, still count up
+   dmabuf_feedback_debounce and send scanout dmabuf feedback +
+   wl_surface.preferred_buffer_transform instead of returning
+   SCANOUT_INELIGIBLE beforehand.
+
+Assisted-by: LLM
+---
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -1,7 +1,9 @@
+ #include <assert.h>
++#include <inttypes.h>
+ #include <stdlib.h>
+ #include <string.h>
+ #include <wlr/backend.h>
++#include <wlr/render/dmabuf.h>
+ #include <wlr/render/swapchain.h>
+ #include <wlr/render/drm_syncobj.h>
+ #include <wlr/render/wlr_renderer.h>
+@@ -31,6 +33,55 @@
+ #define DMABUF_FEEDBACK_DEBOUNCE_FRAMES  30
+ #define HIGHLIGHT_DAMAGE_FADEOUT_TIME   250
+ 
++enum scene_scanout_reason {
++	SCANOUT_REASON_NONE = 0,
++	SCANOUT_REASON_SUCCESS,
++	SCANOUT_REASON_COLOR_TRANSFORM,
++	SCANOUT_REASON_DEBUG_DAMAGE,
++	SCANOUT_REASON_LIST_LEN,
++	SCANOUT_REASON_DISABLED,
++	SCANOUT_REASON_NOT_BUFFER,
++	SCANOUT_REASON_MODESET,
++	SCANOUT_REASON_NOT_ALLOWED,
++	SCANOUT_REASON_NULL_BUFFER,
++	SCANOUT_REASON_TRANSFORM,
++	SCANOUT_REASON_COLOR_MGMT,
++	SCANOUT_REASON_COLOR_REPR,
++	SCANOUT_REASON_STATE_COPY,
++	SCANOUT_REASON_TEST_STATE,
++};
++
++static bool scene_debug_scanout;
++static bool scene_scanout_transform_feedback;
++
++static struct {
++	enum scene_scanout_reason reason;
++	int list_len;
++	enum wl_output_transform buf_transform;
++	enum wl_output_transform out_transform;
++} scene_scanout_last[64];
++
++static const char *scene_scanout_reason_name(enum scene_scanout_reason reason) {
++	switch (reason) {
++	case SCANOUT_REASON_NONE: return "NONE";
++	case SCANOUT_REASON_SUCCESS: return "ENABLED";
++	case SCANOUT_REASON_COLOR_TRANSFORM: return "G1_COLOR_TRANSFORM";
++	case SCANOUT_REASON_DEBUG_DAMAGE: return "G1_DEBUG_DAMAGE_HIGHLIGHT";
++	case SCANOUT_REASON_LIST_LEN: return "G1_LIST_LEN";
++	case SCANOUT_REASON_DISABLED: return "G2_DISABLED";
++	case SCANOUT_REASON_NOT_BUFFER: return "G3_NOT_BUFFER";
++	case SCANOUT_REASON_MODESET: return "G4_MODESET";
++	case SCANOUT_REASON_NOT_ALLOWED: return "G5_NOT_ALLOWED";
++	case SCANOUT_REASON_NULL_BUFFER: return "G5_NULL_BUFFER";
++	case SCANOUT_REASON_TRANSFORM: return "G6_TRANSFORM";
++	case SCANOUT_REASON_COLOR_MGMT: return "G7_COLOR_MGMT";
++	case SCANOUT_REASON_COLOR_REPR: return "G7_COLOR_REPR";
++	case SCANOUT_REASON_STATE_COPY: return "G8_STATE_COPY";
++	case SCANOUT_REASON_TEST_STATE: return "G8_TEST_STATE_FAILED";
++	}
++	return "UNKNOWN";
++}
++
+ struct wlr_scene_tree *wlr_scene_tree_from_node(struct wlr_scene_node *node) {
+ 	assert(node->type == WLR_SCENE_NODE_TREE);
+ 	struct wlr_scene_tree *tree = wl_container_of(node, tree, node);
+@@ -198,6 +249,8 @@
+ 	scene->direct_scanout = !env_parse_bool("WLR_SCENE_DISABLE_DIRECT_SCANOUT");
+ 	scene->calculate_visibility = !env_parse_bool("WLR_SCENE_DISABLE_VISIBILITY");
+ 	scene->highlight_transparent_region = env_parse_bool("WLR_SCENE_HIGHLIGHT_TRANSPARENT_REGION");
++	scene_debug_scanout = env_parse_bool("WLR_SCENE_DEBUG_SCANOUT");
++	scene_scanout_transform_feedback = env_parse_bool("WLR_SCENE_SCANOUT_TRANSFORM_FEEDBACK");
+ 
+ 	return scene;
+ }
+@@ -1805,6 +1858,7 @@
+ 
+ 	scene_output->index = prev_output_index + 1;
+ 	assert(scene_output->index < 64);
++	memset(&scene_scanout_last[scene_output->index], 0, sizeof(scene_scanout_last[0]));
+ 	wl_list_insert(prev_output_link, &scene_output->link);
+ 
+ 	wl_signal_init(&scene_output->events.destroy);
+@@ -1866,6 +1920,7 @@
+ 	wlr_color_transform_unref(scene_output->prev_supplied_color_transform);
+ 	wlr_color_transform_unref(scene_output->combined_color_transform);
+ 	wl_array_release(&scene_output->render_list);
++	memset(&scene_scanout_last[scene_output->index], 0, sizeof(scene_scanout_last[0]));
+ 	free(scene_output);
+ }
+ 
+@@ -2058,17 +2113,119 @@
+ 	SCANOUT_SUCCESS,
+ };
+ 
++static void scene_log_scanout_state(struct wlr_scene_output *scene_output,
++		enum scene_scanout_reason reason, int list_len,
++		const struct render_list_entry *list_data,
++		const struct render_data *render_data,
++		const struct wlr_output_state *failed_state) {
++	if (!scene_debug_scanout) {
++		return;
++	}
++
++	enum wl_output_transform buf_tr = WL_OUTPUT_TRANSFORM_NORMAL;
++	if (list_len == 1 && list_data[0].node->type == WLR_SCENE_NODE_BUFFER) {
++		struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(list_data[0].node);
++		buf_tr = sb->transform;
++	}
++
++	size_t idx = scene_output->index;
++	bool changed = scene_scanout_last[idx].reason != reason ||
++		(reason == SCANOUT_REASON_LIST_LEN && scene_scanout_last[idx].list_len != list_len) ||
++		(reason == SCANOUT_REASON_TRANSFORM &&
++			(scene_scanout_last[idx].buf_transform != buf_tr ||
++			 scene_scanout_last[idx].out_transform != render_data->transform));
++	if (!changed) {
++		return;
++	}
++
++	scene_scanout_last[idx].reason = reason;
++	scene_scanout_last[idx].list_len = list_len;
++	scene_scanout_last[idx].buf_transform = buf_tr;
++	scene_scanout_last[idx].out_transform = render_data->transform;
++
++	const char *out_name = scene_output->output->name ? scene_output->output->name : "?";
++	if (reason == SCANOUT_REASON_LIST_LEN) {
++		wlr_log(WLR_INFO, "[scanout] %s: %s (list_len=%d out_tr=%d logical=%dx%d)",
++			out_name, scene_scanout_reason_name(reason), list_len,
++			render_data->transform, render_data->logical.width,
++			render_data->logical.height);
++		int limit = list_len < 4 ? list_len : 4;
++		for (int i = 0; i < limit; i++) {
++			struct wlr_scene_node *n = list_data[i].node;
++			int nw = 0, nh = 0;
++			scene_node_get_size(n, &nw, &nh);
++			if (n->type == WLR_SCENE_NODE_BUFFER) {
++				struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(n);
++				struct wlr_dmabuf_attributes dma = {0};
++				struct wlr_buffer *wb = sb->buffer;
++				struct wlr_client_buffer *cb = wb ? wlr_client_buffer_get(wb) : NULL;
++				if (cb && cb->source && cb->source->n_locks > 0) {
++					wb = cb->source;
++				}
++				bool is_dma = wb && wlr_buffer_get_dmabuf(wb, &dma);
++				wlr_log(WLR_INFO,
++					"[scanout]   entry[%d] BUFFER pos=(%d,%d) size=%dx%d buf=%dx%d tr=%d opaque=%d dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64,
++					i, list_data[i].x, list_data[i].y, nw, nh,
++					sb->buffer_width, sb->buffer_height, sb->transform,
++					sb->buffer_is_opaque, is_dma,
++					is_dma ? dma.format : 0, is_dma ? dma.modifier : 0);
++			} else {
++				wlr_log(WLR_INFO, "[scanout]   entry[%d] type=%d pos=(%d,%d) size=%dx%d",
++					i, n->type, list_data[i].x, list_data[i].y, nw, nh);
++			}
++		}
++		return;
++	}
++
++	if (list_len == 1 && list_data[0].node->type == WLR_SCENE_NODE_BUFFER) {
++		struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(list_data[0].node);
++		struct wlr_dmabuf_attributes dma = {0};
++		struct wlr_buffer *wb = sb->buffer;
++		struct wlr_client_buffer *cb = wb ? wlr_client_buffer_get(wb) : NULL;
++		if (cb && cb->source && cb->source->n_locks > 0) {
++			wb = cb->source;
++		}
++		bool is_dma = wb && wlr_buffer_get_dmabuf(wb, &dma);
++		if (reason == SCANOUT_REASON_TEST_STATE && failed_state != NULL) {
++			wlr_log(WLR_INFO,
++				"[scanout] %s: %s buf=%dx%d dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64" stride=%u src=(%.0f,%.0f,%.0f,%.0f) dst=(%d,%d,%d,%d)",
++				out_name, scene_scanout_reason_name(reason),
++				sb->buffer_width, sb->buffer_height, is_dma,
++				is_dma ? dma.format : 0, is_dma ? dma.modifier : 0,
++				is_dma ? dma.stride[0] : 0,
++				failed_state->buffer_src_box.x, failed_state->buffer_src_box.y,
++				failed_state->buffer_src_box.width, failed_state->buffer_src_box.height,
++				failed_state->buffer_dst_box.x, failed_state->buffer_dst_box.y,
++				failed_state->buffer_dst_box.width, failed_state->buffer_dst_box.height);
++			return;
++		}
++		wlr_log(WLR_INFO,
++			"[scanout] %s: %s buf=%dx%d tr=%d out_tr=%d dmabuf=%d fmt=0x%"PRIx32" mod=0x%"PRIx64" stride=%u",
++			out_name, scene_scanout_reason_name(reason),
++			sb->buffer_width, sb->buffer_height, sb->transform, render_data->transform,
++			is_dma, is_dma ? dma.format : 0, is_dma ? dma.modifier : 0,
++			is_dma ? dma.stride[0] : 0);
++		return;
++	}
++
++	wlr_log(WLR_INFO, "[scanout] %s: %s (list_len=%d out_tr=%d)",
++		out_name, scene_scanout_reason_name(reason), list_len, render_data->transform);
++}
++
+ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+ 		struct render_list_entry *entry, struct wlr_output_state *state,
+-		const struct render_data *data) {
++		const struct render_data *data, enum scene_scanout_reason *reason_out,
++		struct wlr_output_state *failed_state_out) {
+ 	struct wlr_scene_output *scene_output = data->output;
+ 	struct wlr_scene_node *node = entry->node;
+ 
+ 	if (!scene_output->scene->direct_scanout) {
++		*reason_out = SCANOUT_REASON_DISABLED;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+ 	if (node->type != WLR_SCENE_NODE_BUFFER) {
++		*reason_out = SCANOUT_REASON_NOT_BUFFER;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+@@ -2076,15 +2233,18 @@
+ 			WLR_OUTPUT_STATE_ENABLED |
+ 			WLR_OUTPUT_STATE_RENDER_FORMAT)) {
+ 		// Legacy DRM will explode if we try to modeset with a direct scanout buffer
++		*reason_out = SCANOUT_REASON_MODESET;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+ 	if (!wlr_output_is_direct_scanout_allowed(scene_output->output)) {
++		*reason_out = SCANOUT_REASON_NOT_ALLOWED;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+ 	struct wlr_scene_buffer *buffer = wlr_scene_buffer_from_node(node);
+ 	if (buffer->buffer == NULL) {
++		*reason_out = SCANOUT_REASON_NULL_BUFFER;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+@@ -2097,12 +2257,15 @@
+ 		.height = default_height,
+ 	};
+ 
+-	if (buffer->transform != data->transform) {
++	bool transform_mismatch = buffer->transform != data->transform;
++	if (transform_mismatch && !scene_scanout_transform_feedback) {
++		*reason_out = SCANOUT_REASON_TRANSFORM;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+ 	const struct wlr_output_image_description *img_desc = output_pending_image_description(scene_output->output, state);
+ 	if (!color_management_is_scanout_allowed(img_desc, buffer)) {
++		*reason_out = SCANOUT_REASON_COLOR_MGMT;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+@@ -2112,6 +2275,7 @@
+ 			buffer->color_range == WLR_COLOR_RANGE_FULL;
+ 
+ 	if (!(is_color_repr_none || is_color_repr_identity_full)) {
++		*reason_out = SCANOUT_REASON_COLOR_REPR;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+@@ -2128,9 +2292,15 @@
+ 		scene_buffer_send_dmabuf_feedback(scene_output->scene, buffer, &options);
+ 	}
+ 
++	if (transform_mismatch) {
++		*reason_out = SCANOUT_REASON_TRANSFORM;
++		return SCANOUT_CANDIDATE;
++	}
++
+ 	struct wlr_output_state pending;
+ 	wlr_output_state_init(&pending);
+ 	if (!wlr_output_state_copy(&pending, state)) {
++		*reason_out = SCANOUT_REASON_STATE_COPY;
+ 		return SCANOUT_CANDIDATE;
+ 	}
+ 
+@@ -2163,7 +2333,12 @@
+ 	}
+ 
+ 	if (!wlr_output_test_state(scene_output->output, &pending)) {
++		if (failed_state_out != NULL) {
++			failed_state_out->buffer_src_box = pending.buffer_src_box;
++			failed_state_out->buffer_dst_box = pending.buffer_dst_box;
++		}
+ 		wlr_output_state_finish(&pending);
++		*reason_out = SCANOUT_REASON_TEST_STATE;
+ 		return SCANOUT_CANDIDATE;
+ 	}
+ 
+@@ -2177,6 +2352,7 @@
+ 		.release_point = data->output->out_point,
+ 	};
+ 	wl_signal_emit_mutable(&buffer->events.output_sample, &sample_event);
++	*reason_out = SCANOUT_REASON_SUCCESS;
+ 	return SCANOUT_SUCCESS;
+ }
+ 
+@@ -2443,10 +2619,20 @@
+ 	// - There are no color transforms that need to be applied
+ 	// - Damage highlight debugging is not enabled
+ 	enum scene_direct_scanout_result scanout_result = SCANOUT_INELIGIBLE;
+-	if (options->color_transform == NULL && !render_gamma_lut && list_len == 1
+-			&& debug_damage != WLR_SCENE_DEBUG_DAMAGE_HIGHLIGHT) {
+-		scanout_result = scene_entry_try_direct_scanout(&list_data[0], state, &render_data);
++	enum scene_scanout_reason scanout_reason = SCANOUT_REASON_NONE;
++	struct wlr_output_state failed_state = {0};
++	if (options->color_transform != NULL || render_gamma_lut) {
++		scanout_reason = SCANOUT_REASON_COLOR_TRANSFORM;
++	} else if (debug_damage == WLR_SCENE_DEBUG_DAMAGE_HIGHLIGHT) {
++		scanout_reason = SCANOUT_REASON_DEBUG_DAMAGE;
++	} else if (list_len != 1) {
++		scanout_reason = SCANOUT_REASON_LIST_LEN;
++	} else {
++		scanout_result = scene_entry_try_direct_scanout(&list_data[0], state,
++			&render_data, &scanout_reason, &failed_state);
+ 	}
++	scene_log_scanout_state(scene_output, scanout_reason, list_len, list_data,
++		&render_data, scanout_reason == SCANOUT_REASON_TEST_STATE ? &failed_state : NULL);
+ 
+ 	if (scanout_result == SCANOUT_INELIGIBLE) {
+ 		if (scene_output->dmabuf_feedback_debounce > 0) {
