@@ -1,8 +1,8 @@
 diff --git a/Source/WebCore/platform/ScrollAnimationKinetic.cpp b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
-index dd2f058..14470c6 100644
+index dd2f058..26a8793 100644
 --- a/Source/WebCore/platform/ScrollAnimationKinetic.cpp
 +++ b/Source/WebCore/platform/ScrollAnimationKinetic.cpp
-@@ -65,10 +65,16 @@
+@@ -65,11 +65,19 @@
   *   f2(x) = t exp(-mx / 2)
   */
  
@@ -21,9 +21,12 @@ index dd2f058..14470c6 100644
 +static constexpr double stopVelocity = 15;
 +static constexpr Seconds maximumStep { 50_ms };
  static constexpr Seconds scrollCaptureThreshold { 150_ms };
++static constexpr Seconds stillWindow { 80_ms };
++static constexpr double stillDistance = 6;
  
  namespace WebCore {
-@@ -78,8 +84,6 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(ScrollAnimationKinetic);
+ 
+@@ -78,8 +86,6 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(ScrollAnimationKinetic);
  ScrollAnimationKinetic::PerAxisData::PerAxisData(double lower, double upper, double initialOffset, double initialVelocity)
      : m_lower(lower)
      , m_upper(upper)
@@ -32,7 +35,7 @@ index dd2f058..14470c6 100644
      , m_offset(clampTo(initialOffset, lower, upper))
      , m_velocity(initialOffset < lower || initialOffset > upper ? 0 : initialVelocity)
  {
-@@ -87,23 +91,27 @@ ScrollAnimationKinetic::PerAxisData::PerAxisData(double lower, double upper, dou
+@@ -87,23 +93,27 @@ ScrollAnimationKinetic::PerAxisData::PerAxisData(double lower, double upper, dou
  
  bool ScrollAnimationKinetic::PerAxisData::animateScroll(Seconds elapsedTime)
  {
@@ -70,8 +73,40 @@ index dd2f058..14470c6 100644
          m_offset = round(m_offset);
          m_velocity = 0;
      }
-@@ -153,7 +161,7 @@ FloatSize ScrollAnimationKinetic::computeVelocity()
-     return FloatSize(accumDelta.x() * -1 / (last - first).value(), accumDelta.y() * -1 / (last - first).value());
+@@ -137,23 +147,32 @@ FloatSize ScrollAnimationKinetic::computeVelocity()
+     if (m_scrollHistory.isEmpty())
+         return { };
+ 
+-    auto first = m_scrollHistory[0].timestamp();
++    // Orchard: only the finger's last moves count. A finger that stopped
++    // before it let go (less than stillDistance in the last stillWindow, on
++    // an axis) flicks nothing on that axis.
+     auto last = m_scrollHistory.rbegin()->timestamp();
+-
+-    if (last == first)
+-        return { };
+-
++    auto first = last;
+     FloatPoint accumDelta;
+-    for (const auto& scrollEvent : m_scrollHistory)
++    for (const auto& scrollEvent : m_scrollHistory) {
++        if (last - scrollEvent.timestamp() > stillWindow)
++            continue;
++        first = std::min(first, scrollEvent.timestamp());
+         accumDelta += FloatPoint(scrollEvent.deltaX(), scrollEvent.deltaY());
++    }
+ 
+     // FIXME: It's odd that computeVelocity() has the side effect of clearing history.
+     m_scrollHistory.clear();
+ 
+-    return FloatSize(accumDelta.x() * -1 / (last - first).value(), accumDelta.y() * -1 / (last - first).value());
++    if (last == first)
++        return { };
++
++    auto axisVelocity = [&](float delta) -> float {
++        return std::abs(delta) < stillDistance ? 0 : delta * -1 / (last - first).value();
++    };
++    return FloatSize(axisVelocity(accumDelta.x()), axisVelocity(accumDelta.y()));
  }
  
 -bool ScrollAnimationKinetic::startAnimatedScrollWithInitialVelocity(const FloatPoint& initialOffset, const FloatSize& velocity, const FloatSize& previousVelocity, bool mayHScroll, bool mayVScroll)
@@ -79,7 +114,7 @@ index dd2f058..14470c6 100644
  {
      m_initialOffset = initialOffset;
      m_initialVelocity = velocity;
-@@ -168,29 +176,17 @@ bool ScrollAnimationKinetic::startAnimatedScrollWithInitialVelocity(const FloatP
+@@ -168,29 +187,17 @@ bool ScrollAnimationKinetic::startAnimatedScrollWithInitialVelocity(const FloatP
  
      auto extents = m_client.scrollExtentsForAnimation(*this);
  
@@ -111,7 +146,7 @@ index dd2f058..14470c6 100644
      } else
          m_verticalData = std::nullopt;
  
-@@ -234,23 +230,4 @@ String ScrollAnimationKinetic::debugDescription() const
+@@ -234,23 +241,4 @@ String ScrollAnimationKinetic::debugDescription() const
      return textStream.release();
  }
  
