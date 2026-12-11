@@ -80,6 +80,9 @@ depends=(
   iio-sensor-proxy
   xdg-desktop-portal
   xdg-desktop-portal-wlr
+  feedbackd
+  alsa-utils
+  libpipewire
   pipewire
   pipewire-pulse
   wireplumber
