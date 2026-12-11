@@ -14,15 +14,27 @@
 #
 # Signing: when ORCHARD_SIGNING_KEY holds the armored secret signing subkey
 # (docs/signing.md), every pacman package and the index are signed with it;
-# without it that repository is unsigned. apk indexes are always signed, with
-# ORCHARD_APK_KEY when it is set and else with a key made for this publish,
-# which no user has (--allow-untrusted until the key exists).
+# without it that repository is unsigned. apk indexes are signed with
+# ORCHARD_APK_KEY, the private half of keys/*.rsa.pub, which tablets trust in
+# /etc/apk/keys (apk refuses an index it does not trust). An index signed with
+# another key (or none) is signed again, even when no package of its
+# architecture changed.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
 artifacts=$(cd "$1" && pwd)
 : "${GH_REPO:=${GITHUB_REPOSITORY:?}}"
 export GH_REPO
+
+# The apk key: one public key in keys/, and the secret has to be its private half.
+shopt -s nullglob
+apk_keys=("$repo"/keys/*.rsa.pub)
+shopt -u nullglob
+(( ${#apk_keys[@]} == 1 )) || { echo "publish: keys/ needs exactly one *.rsa.pub" >&2; exit 1; }
+apk_key=$(basename "${apk_keys[0]}")
+: "${ORCHARD_APK_KEY:?publish: ORCHARD_APK_KEY (the private half of keys/$apk_key) is not set}"
+[[ $(printf '%s\n' "$ORCHARD_APK_KEY" | openssl rsa -pubout 2>/dev/null) == "$(cat "${apk_keys[0]}")" ]] \
+  || { echo "publish: ORCHARD_APK_KEY is not the private half of keys/$apk_key" >&2; exit 1; }
 
 for repository in orchard orchard-edge; do
 mapfile -t members < <(python3 "$repo/tools/pkgrepo" members --base arch --repository "$repository")
@@ -124,12 +136,36 @@ See the README for the whole pacman.conf entry."
 done
 done
 
+# Sign DIR/APKINDEX.tar.gz, unsigned, with the apk key.
+sign_apk_index() {
+  printf '%s\n' "$ORCHARD_APK_KEY" > "$1/.signing-key"
+  "$here/container" alpine-aarch64 -v "$1:/work" -w /work -e APK_KEY="$apk_key" -- sh -euc '
+    apk add --no-cache abuild >/dev/null
+    mkdir -p /keys && mv .signing-key "/keys/${APK_KEY%.pub}"
+    abuild-sign -k "/keys/${APK_KEY%.pub}" -p "$APK_KEY" APKINDEX.tar.gz
+  '
+  sudo chown -R "$(id -u):$(id -g)" "$1"
+  [[ $(python3 "$repo/tools/pkgrepo" apk-signer "$1/APKINDEX.tar.gz") == "$apk_key" ]]
+}
+
 for arch in aarch64 armv7; do
   shopt -s nullglob
   packages=("$artifacts"/package-alpine-"$arch"-*/*.apk)
   shopt -u nullglob
-  (( ${#packages[@]} )) || continue
   tag=$arch
+  if (( ! ${#packages[@]} )); then
+    # Nothing new: the published index stays, signed with the apk key.
+    work=$(mktemp -d)
+    if gh release download "$tag" --pattern APKINDEX.tar.gz --dir "$work" 2>/dev/null \
+        && [[ $(python3 "$repo/tools/pkgrepo" apk-signer "$work/APKINDEX.tar.gz") != "$apk_key" ]]; then
+      python3 "$repo/tools/pkgrepo" apk-unsign "$work/APKINDEX.tar.gz"
+      sign_apk_index "$work"
+      gh release upload "$tag" --clobber "$work/APKINDEX.tar.gz"
+      echo "Signed $tag's index again with $apk_key"
+    fi
+    rm -rf "${work:?}"
+    continue
+  fi
   if ! gh release view "$tag" >/dev/null 2>&1; then
     gh release create "$tag" --latest=false --title "Package repository: Alpine $arch" --notes \
 "The apk repository for Alpine on $arch. Not a release to download by hand: apk reads it.
@@ -158,19 +194,12 @@ See the README."
       [[ " ${names[*]} " == *" $name "* ]] || gh release download "$tag" --pattern "$file" --dir "$work/new"
     done < <(python3 "$repo/tools/pkgrepo" files --base alpine "$work/old/APKINDEX.tar.gz")
   fi
-  [[ -z ${ORCHARD_APK_KEY:-} ]] || printf '%s\n' "$ORCHARD_APK_KEY" > "$work/new/.signing-key"
+  # The packages carry their build's signature; apk takes them by the checksums of the signed index.
   "$here/container" alpine-aarch64 -v "$work/new:/work" -w /work -- sh -euc '
-    apk add --no-cache abuild >/dev/null
-    if [ -f .signing-key ]; then
-      mkdir -p /keys && mv .signing-key /keys/orchard.rsa
-    else
-      mkdir -p /keys && openssl genrsa -out /keys/orchard.rsa 4096 2>/dev/null
-    fi
-    openssl rsa -in /keys/orchard.rsa -pubout -out /keys/orchard.rsa.pub 2>/dev/null
     apk index --allow-untrusted --description "Orchard packages" -o APKINDEX.tar.gz *.apk
-    abuild-sign -k /keys/orchard.rsa -p orchard.rsa.pub APKINDEX.tar.gz
   '
   sudo chown -R "$(id -u):$(id -g)" "$work/new"
+  sign_apk_index "$work/new"
   python3 "$repo/tools/pkgrepo" record --base alpine --files "$work/new" --kernels "$work/new/kernels.json" "$work/new/built.json" "${names[@]}"
   gh release upload "$tag" --clobber "$work"/new/*.apk
   gh release upload "$tag" --clobber "$work/new/APKINDEX.tar.gz" "$work/new/built.json"

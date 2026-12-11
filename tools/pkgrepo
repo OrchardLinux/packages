@@ -17,6 +17,8 @@
   pkgrepo prune [--base B] --index DB... --assets FILE...
                                       which published package files no given index names any more
   pkgrepo files --base B INDEX        the package files an index names, one per line
+  pkgrepo apk-signer INDEX            the key an apk index is signed with (nothing if unsigned)
+  pkgrepo apk-unsign INDEX            an apk index without its signature, in place, to sign it again
   pkgrepo orchard-release VERSION     the kernel packages to orchard's release VERSION (pkgver, checksums);
                                       never back to an older one
   pkgrepo orchard-dev [TAG]           the dev kernel packages to orchard's newest dev build (or TAG),
@@ -74,6 +76,7 @@ import tarfile
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ROOT / 'packages'
@@ -760,6 +763,38 @@ def files(args):
         print(filename)
 
 
+SIGNATURE = '.SIGN.RSA.'
+
+
+def apk_signature(data):
+    """A signed APKINDEX: (the key's name, the unsigned index). abuild-sign puts the signature's tar,
+    one gzip member, in front of the index apk wrote; unsigned, (None, data)."""
+    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    first = stream.decompress(data)
+    rest = stream.unused_data
+    if not rest:
+        return None, data
+    with tarfile.open(fileobj=io.BytesIO(first), ignore_zeros=True) as archive:
+        names = [member.name for member in archive]
+    if len(names) != 1 or not names[0].startswith(SIGNATURE):
+        return None, data
+    return names[0][len(SIGNATURE):], rest
+
+
+def apk_signer(args):
+    name, _ = apk_signature(Path(args.index).read_bytes())
+    if name:
+        print(name)
+
+
+def apk_unsign(args):
+    index = Path(args.index)
+    name, unsigned = apk_signature(index.read_bytes())
+    if name is None:
+        fail(f'{index}: not signed')
+    index.write_bytes(unsigned)
+
+
 def orchard_follow(kernels, tag=None):
     """Move KERNELS to orchard's newest release (or TAG) if it is newer than their pin: the moved names."""
     try:
@@ -1080,6 +1115,10 @@ def main():
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
     sub.add_argument('index')
     sub.set_defaults(run=files)
+    for command, run in (('apk-signer', apk_signer), ('apk-unsign', apk_unsign)):
+        sub = commands.add_parser(command)
+        sub.add_argument('index')
+        sub.set_defaults(run=run)
     sub = commands.add_parser('orchard-release')
     sub.add_argument('version')
     sub.set_defaults(run=orchard_release)

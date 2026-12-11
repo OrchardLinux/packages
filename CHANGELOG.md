@@ -12,6 +12,14 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### Alpine repository
+
+- The apk repository is signed with a fixed key now
+  (`keys/orchardlinux-packages-6b1bb147.rsa.pub`). apk-tools 3.0.12 refuses an untrusted index, and every apk
+  command on a system with the Orchard repository stopped with
+  `Refusing to use untrusted repository indexes`. Add the key once
+  (README, Alpine) and `--allow-untrusted` is no longer needed.
+
 ### labwc 1:0.20.2-18
 
 - A fast swipe up from the bottom edge now plays the overview with the
