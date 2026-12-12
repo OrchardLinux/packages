@@ -19,7 +19,7 @@ pkgname=labwc
 _commit=97f28877a343e062f3178d201f0248cd9c2610cf
 epoch=1
 pkgver=0.20.2
-pkgrel=18
+pkgrel=19
 pkgdesc='stacking wayland compositor with look and feel from openbox, with OrchardLinux tablet patches'
 url="https://github.com/labwc/labwc"
 arch=('aarch64' 'armv7h')
@@ -73,6 +73,7 @@ _patches=(
   0013-bottom-swipe-overview.patch
   0014-overview-home.patch
   0015-handover-read-10bit-as-abgr8888.patch
+  0016-side-edge-swipe.patch
 )
 source=("labwc-${_commit}.tar.gz::https://codeload.github.com/labwc/labwc/tar.gz/${_commit}"
         "${_patches[@]}")
@@ -91,7 +92,8 @@ sha256sums=('022676dbcbf6b6206b97d7bac8a339c8a0203e3e99693107c15b5a6183e4b0ea'
             '25320a75f762fafe91dc441198e61b34cc28e247438b9b68f90dffaf93ba4528'
             '74df92f56f9b19ea2b920574e5ffc15ef226e4c69e12ba0a3cf8ce41adf3dc2b'
             '6d52a4c3a13f8441d756c034bb15d9a5d35c83906089bf499915180d14dd0aa0'
-            'e7c55db3cbf7116aa9fd9af1481e79cc5027e6004c1b454aed2ac4cc4a0afb58')
+            'e7c55db3cbf7116aa9fd9af1481e79cc5027e6004c1b454aed2ac4cc4a0afb58'
+            '6279122f5559a6747ac5619b9e7f07440db740c94f553c5730a94d46f418f734')
 
 prepare() {
   local patch
@@ -113,7 +115,7 @@ check() {
   # and the overview's arithmetic, and which touch configuration a named
   # device's swipe comes from (compiled against wlroots).
   local test
-  for test in test-bottom-swipe test-overview; do
+  for test in test-bottom-swipe test-side-swipe test-overview; do
     cc -Wall -Werror -I"labwc-${_commit}/include" -o "${test}" "${startdir}/${test}.c" -lm
     "./${test}"
   done
