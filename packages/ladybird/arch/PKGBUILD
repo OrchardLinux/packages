@@ -1,10 +1,10 @@
 # Ladybird from OrchardLinux/ladybird: upstream Ladybird with the tablets'
 # changes on its `orchard` branch (touch input, the on-screen keyboard, the
 # desktop's theme colors, system-wide default settings, an ARMv8.0 baseline
-# for Apple's A9 and A10). Built as upstream Omarchy's ladybird-bin lays
-# Ladybird's own Linux package out: Ladybird's Distribution build, installed
-# under /opt/ladybird with its desktop integration in /usr, here against the
-# system's Qt so Qt's platform theme (qtengine) reaches it.
+# for Apple's A9 and A10). Laid out as upstream Omarchy's ladybird-bin lays out
+# Ladybird's own Linux package: under /opt/ladybird, with its desktop
+# integration in /usr. Built against the system's Qt, so Qt's platform theme
+# (qtengine) reaches it.
 pkgname=ladybird
 pkgver=2026.12.11
 pkgrel=1
@@ -38,7 +38,9 @@ makedepends=(
 provides=('ladybird-bin')
 conflicts=('ladybird-bin')
 backup=('etc/xdg/Ladybird/Settings.json')
-options=('!lto' '!debug')
+# The build's own flags (as the AUR's ladybird-git): makepkg's would change
+# what is compiled from the build that was tested.
+options=('!lto' '!debug' '!buildflags')
 _commit=a4760d264b6c57514967ad39d2cb7d4627e619cc
 source=("ladybird-${_commit}.tar.gz::https://codeload.github.com/OrchardLinux/ladybird/tar.gz/${_commit}")
 sha256sums=('d12897b8a3094c86ed55c04722f65a454a96d3a2f6ffa41d03734828a6e2fef4')
@@ -51,6 +53,22 @@ prepare() {
   sed -i 's/^option(LADYBIRD_ENABLE_UPDATE_CHECK "Check for newer releases of Ladybird" ON)$/option(LADYBIRD_ENABLE_UPDATE_CHECK "Check for newer releases of Ladybird" OFF)/' \
     Meta/CMake/cmake_options.cmake
   grep -q '^option(LADYBIRD_ENABLE_UPDATE_CHECK ".*" OFF)$' Meta/CMake/cmake_options.cmake
+  # The Release build, its libraries shared (as tested on the tablets), but
+  # without debug information, for the portable baseline (ARMv8.0 on this
+  # branch), and without Ladybird's own tests.
+  python3 - <<'PY'
+import json
+path = "Meta/CMake/presets/CMakeBasePresets.json"
+presets = json.load(open(path))
+for preset in presets["configurePresets"]:
+    if preset["name"] == "Release_base":
+        preset["cacheVariables"]["CMAKE_BUILD_TYPE"] = "Release"
+json.dump(presets, open(path, "w"), indent=4)
+PY
+  sed -i 's/^\(option(LADYBIRD_BASELINE_CPU_TARGET ".*"\) OFF)$/\1 ON)/' Meta/CMake/cmake_options.cmake
+  grep -q '^option(LADYBIRD_BASELINE_CPU_TARGET ".*" ON)$' Meta/CMake/cmake_options.cmake
+  sed -i 's/^    include(CTest)$/    set(BUILD_TESTING OFF CACHE BOOL "" FORCE)\n    include(CTest)/' CMakeLists.txt
+  grep -q 'set(BUILD_TESTING OFF CACHE BOOL "" FORCE)' CMakeLists.txt
 }
 
 build() {
@@ -58,14 +76,13 @@ build() {
   # The Rust toolchain rust-toolchain.toml names, fetched by rustup.
   export RUSTUP_TOOLCHAIN="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
   rustup toolchain install --profile minimal "${RUSTUP_TOOLCHAIN}"
-  # The Distribution build: Release, the portable baseline (ARMv8.0 on this
-  # branch), its own libraries static but for the LGPL ones; Qt the system's.
-  BUILD_PRESET=Distribution ./Meta/ladybird.py build
+  # Qt is the system's, so its platform theme (qtengine) reaches Ladybird.
+  BUILD_PRESET=Release ./Meta/ladybird.py build
 }
 
 package() {
   cd "ladybird-${_commit}"
-  local build=Build/distribution component
+  local build=Build/release component
   for component in ladybird_Runtime ladybird_Freedesktop ladybird_SystemIntegration; do
     DESTDIR="${pkgdir}" cmake --install "${build}" --component "${component}"
   done
