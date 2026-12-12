@@ -105,7 +105,9 @@ KEEP_BUILD = {'mesa'}
 # (aarch64) on the 4-core runners (2026-12-10); a stuck one fails at 150, not at
 # GitHub's 360.
 TIMEOUT = 90
-TIMEOUTS = {'qt6-declarative': 150, 'wpewebkit': 150}
+# QtQuick's armv7h build got through 2391 of 4068 steps in 150 min (2026-12-11),
+# most of it compiling QML caches: it gets nearly all of GitHub's 360.
+TIMEOUTS = {'qt6-declarative': 330, 'wpewebkit': 150}
 ORCHARD = 'OrchardLinux/orchard'
 # The published pacman repositories: every package is [orchard]'s, the -dev twins [orchard-edge]'s.
 EDGE = 'orchard-edge'

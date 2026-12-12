@@ -213,7 +213,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(native, {('qt6-declarative', 'armv7h'), ('wpewebkit', 'armv7h')})
         # QtQuick: long enough for a compiler cache, and its armv7h build likewise native.
         self.assertTrue(caches['qt6-declarative'])
-        self.assertEqual(timeouts['qt6-declarative'], 150)
+        self.assertEqual(timeouts['qt6-declarative'], 330)
 
     def test_a_package_without_a_recipe_is_dropped_from_the_index(self):
         published = self.everything()

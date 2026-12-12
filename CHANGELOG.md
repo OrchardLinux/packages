@@ -12,6 +12,22 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+## 2026-12-12
+
+### qt6-declarative 6.12.1-2 (new in this repository)
+
+- Lists and pages in Qt apps (the shell, Settings, Omaweb's own views)
+  scroll like a tablet's: a flick has no speed limit, flicks in a row build
+  up speed, the ends stretch and spring back, and a finger that stops before
+  lifting doesn't flick. Touches that arrive more than half a second late
+  are dropped instead of replayed. It follows Arch Linux ARM's qt6-base
+  version.
+
+### wpewebkit 2.54.4-8
+
+- Pages in Omaweb flick like a tablet's, with the same feel as the Qt
+  apps.
+
 ### Alpine repository
 
 - The apk repository is signed with a fixed key now
