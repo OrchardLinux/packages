@@ -88,7 +88,7 @@ BASES = {'arch': {'recipe': 'arch/PKGBUILD', 'arches': ('aarch64', 'armv7h')},
 ARCHES = BASES['arch']['arches']
 REPOSITORY = os.environ.get('GITHUB_REPOSITORY', 'OrchardLinux/packages')
 # Packages whose compile is long enough for a compiler cache to pay.
-CCACHE = {'mesa', 'wpewebkit'}
+CCACHE = {'ladybird', 'mesa', 'wpewebkit'}
 # Packages whose armv7h build compiles with the runner's own 64-bit clang and lld
 # (ci/build-package NATIVE_CLANG): on runners without 32-bit ARM, a 32-bit compiler
 # runs under emulation, and WebKit then takes longer than GitHub's six hours.
@@ -101,7 +101,9 @@ KEEP_BUILD = {'mesa'}
 # (aarch64) on the 4-core runners (2026-12-10); a stuck one fails at 150, not at
 # GitHub's 360.
 TIMEOUT = 90
-TIMEOUTS = {'wpewebkit': 150}
+# Ladybird builds its own libraries (Skia, ANGLE, FFmpeg, ICU) before itself; a cold build took about an hour on
+# a 10-core machine (2026-12-11).
+TIMEOUTS = {'ladybird': 330, 'wpewebkit': 150}
 ORCHARD = 'OrchardLinux/orchard'
 # The published pacman repositories: every package is [orchard]'s, the -dev twins [orchard-edge]'s.
 EDGE = 'orchard-edge'
