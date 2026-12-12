@@ -22,6 +22,13 @@ to `main` publishes every changed version at once, so when merging, rename
   fullscreen windows, so the wallpaper no longer shows through a fullscreen
   Firefox (Berkay Kösebay).
 
+### omarchy-a 0.5.0-5, omarchy-a-dev
+
+- Takes the place of `power-profiles-daemon`: Omarchy A brings its own
+  power profiles service, which answers the same requests (Power saver,
+  Balanced, Performance) on Apple A-chips, where power-profiles-daemon
+  changes nothing. Installing Omarchy A removes power-profiles-daemon.
+
 ## 2026-12-11
 
 ### omarchy-a 0.5.0-3, omarchy-a-dev
