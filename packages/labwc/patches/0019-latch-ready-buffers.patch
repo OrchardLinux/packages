@@ -1,0 +1,556 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 11:34:24 +0100
+Subject: [PATCH] Delay DMA-BUF surface commits until write fences signal when
+ configured
+
+Add opt-in <core><latchReadyBuffers>yes|no</latchReadyBuffers></core>
+(default no, also overridable via LABWC_LATCH_READY_BUFFERS=1).
+
+When enabled, labwc listens on wlr_surface client_commit for surfaces
+attaching a DMA-BUF buffer, exports its implicit write fence via
+DMA_BUF_IOCTL_EXPORT_SYNC_FILE (DMA_BUF_SYNC_READ, merging multi-plane
+fences via SYNC_IOC_MERGE), and checks whether it is already signaled
+with poll(..., 0). If the buffer's GPU write work is still in flight,
+labwc locks the pending commit via wlr_surface_lock_pending() and
+watches the sync_file fd on the Wayland event loop, unlocking it with
+wlr_surface_unlock_cached() once the fence signals.
+
+Until then, the compositor continues displaying and compositing the
+surface's last finished buffer, avoiding input-fence stalls behind
+clients that queue frames ahead. The option is live-reloadable via
+SIGHUP / labwc --reconfigure: disabling it unlocks any waiting commits
+immediately, and enabling it applies to already-open surfaces without a
+session restart.
+
+Assisted-by: LLM
+---
+ docs/labwc-config.5.scd |  10 ++
+ docs/rc.xml.all         |   1 +
+ include/config/rcxml.h  |   1 +
+ include/latch.h         |   9 +
+ src/config/rcxml.c      |   7 +
+ src/latch.c             | 361 ++++++++++++++++++++++++++++++++++++++++
+ src/meson.build         |   1 +
+ src/server.c            |   4 +
+ 8 files changed, 394 insertions(+)
+ create mode 100644 include/latch.h
+ create mode 100644 src/latch.c
+
+diff --git a/docs/labwc-config.5.scd b/docs/labwc-config.5.scd
+index 5b05c29..54de746 100644
+--- a/docs/labwc-config.5.scd
++++ b/docs/labwc-config.5.scd
+@@ -183,6 +183,7 @@ this is for compatibility with Openbox.
+   <releaseBuffersOnScanout>no</releaseBuffersOnScanout>
+   <releaseIdleBuffers>no</releaseIdleBuffers>
+   <maximizedScanout>no</maximizedScanout>
++  <latchReadyBuffers>no</latchReadyBuffers>
+   <promptCommand>[see details below]</promptCommand>
+   <errorCommand>[see details below]</errorCommand>
+ </core>
+@@ -310,6 +311,15 @@ this is for compatibility with Openbox.
+ 	region) stay visible. May also be toggled via the
+ 	*LABWC_MAXIMIZED_SCANOUT* environment variable. Default is no.
+ 
++*<core><latchReadyBuffers>* [yes|no]
++	Keep displaying each surface's previous finished buffer until a newly
++	committed DMA-BUF buffer's implicit write fence has signaled, using
++	*DMA_BUF_IOCTL_EXPORT_SYNC_FILE* and wlroots cached surface commits.
++	This prevents a client that queues GPU frames ahead from stalling the
++	compositor on an unfinished input buffer. May also be toggled via the
++	*LABWC_LATCH_READY_BUFFERS* environment variable, or reloaded live via
++	SIGHUP / `labwc --reconfigure` when set in `rc.xml`. Default is no.
++
+ *<core><promptCommand>*
+ 	Set command to be invoked for an action prompt (*<action><prompt>*)
+ 
+diff --git a/docs/rc.xml.all b/docs/rc.xml.all
+index 7e8be57..58c5c31 100644
+--- a/docs/rc.xml.all
++++ b/docs/rc.xml.all
+@@ -21,6 +21,7 @@
+     <releaseBuffersOnScanout>no</releaseBuffersOnScanout>
+     <releaseIdleBuffers>no</releaseIdleBuffers>
+     <maximizedScanout>no</maximizedScanout>
++    <latchReadyBuffers>no</latchReadyBuffers>
+     <!--
+       # See labwc-config(5) for details
+       <promptCommand></promptCommand>
+diff --git a/include/config/rcxml.h b/include/config/rcxml.h
+index eb492e0..d298c91 100644
+--- a/include/config/rcxml.h
++++ b/include/config/rcxml.h
+@@ -90,6 +90,7 @@ struct rcxml {
+ 	bool release_buffers_on_scanout;
+ 	bool release_idle_buffers;
+ 	bool maximized_scanout;
++	bool latch_ready_buffers;
+ 	bool startup_fade;
+ 	char *handover_dir;
+ 	bool startup_signal;
+diff --git a/include/latch.h b/include/latch.h
+new file mode 100644
+index 0000000..e9c48aa
+--- /dev/null
++++ b/include/latch.h
+@@ -0,0 +1,9 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_LATCH_H
++#define LABWC_LATCH_H
++
++void latch_init(void);
++void latch_reconfigure(void);
++void latch_finish(void);
++
++#endif /* LABWC_LATCH_H */
+diff --git a/src/config/rcxml.c b/src/config/rcxml.c
+index 42ad081..604c3b7 100644
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1183,6 +1183,8 @@ entry(xmlNode *node, char *nodename, char *content)
+ 		set_bool(content, &rc.release_idle_buffers);
+ 	} else if (!strcasecmp(nodename, "maximizedScanout.core")) {
+ 		set_bool(content, &rc.maximized_scanout);
++	} else if (!strcasecmp(nodename, "latchReadyBuffers.core")) {
++		set_bool(content, &rc.latch_ready_buffers);
+ 	} else if (!strcasecmp(nodename, "live.overview")) {
+ 		rc.overview_live = !strcasecmp(content, "auto")
+ 			? LAB_STATE_UNSPECIFIED : parse_tristate(content);
+@@ -1580,6 +1582,7 @@ rcxml_init(void)
+ 	rc.release_buffers_on_scanout = false;
+ 	rc.release_idle_buffers = false;
+ 	rc.maximized_scanout = false;
++	rc.latch_ready_buffers = false;
+ 	rc.overview_live = LAB_STATE_UNSPECIFIED;
+ 	rc.overview_swipe = false;
+ 
+@@ -2098,6 +2101,10 @@ rcxml_read(const char *filename)
+ 	if (env_max_scanout && *env_max_scanout) {
+ 		set_bool(env_max_scanout, &rc.maximized_scanout);
+ 	}
++	const char *env_latch_ready = getenv("LABWC_LATCH_READY_BUFFERS");
++	if (env_latch_ready && *env_latch_ready) {
++		set_bool(env_latch_ready, &rc.latch_ready_buffers);
++	}
+ 	post_processing();
+ 	validate();
+ }
+diff --git a/src/latch.c b/src/latch.c
+new file mode 100644
+index 0000000..363bcdb
+--- /dev/null
++++ b/src/latch.c
+@@ -0,0 +1,361 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#include <errno.h>
++#include <inttypes.h>
++#include <poll.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
++#ifdef __linux__
++#include <linux/dma-buf.h>
++#include <linux/sync_file.h>
++#endif
++#include <wayland-server-core.h>
++#include <wlr/render/dmabuf.h>
++#include <wlr/types/wlr_buffer.h>
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/util/log.h>
++#include "common/mem.h"
++#include "config/rcxml.h"
++#include "labwc.h"
++#include "latch.h"
++
++struct latch_surface {
++	struct wl_list link;
++	struct wlr_surface *surface;
++	struct wl_listener client_commit;
++	struct wl_listener destroy;
++};
++
++struct latch_commit {
++	struct wl_list link;
++	struct wlr_surface *surface;
++	struct wl_event_source *event_source;
++	int sync_fd;
++	uint32_t cached_seq;
++	struct wl_listener surface_destroy;
++};
++
++static struct wl_listener new_surface_listener;
++static struct wl_list active_surfaces;
++static struct wl_list active_commits;
++static bool latch_initialized;
++static bool latch_enabled;
++static bool first_delay_logged;
++static bool ioctl_unsupported_logged;
++static uint64_t stat_delayed;
++static uint64_t stat_ready;
++
++static void
++latch_commit_destroy(struct latch_commit *commit)
++{
++	if (commit->event_source) {
++		wl_event_source_remove(commit->event_source);
++		commit->event_source = NULL;
++	}
++	if (commit->sync_fd >= 0) {
++		close(commit->sync_fd);
++		commit->sync_fd = -1;
++	}
++	wl_list_remove(&commit->surface_destroy.link);
++	wl_list_remove(&commit->link);
++	free(commit);
++}
++
++static void
++latch_surface_destroy(struct latch_surface *ls)
++{
++	wl_list_remove(&ls->client_commit.link);
++	wl_list_remove(&ls->destroy.link);
++	wl_list_remove(&ls->link);
++	free(ls);
++}
++
++#if defined(__linux__) && defined(DMA_BUF_IOCTL_EXPORT_SYNC_FILE)
++static int
++export_plane_read_sync_file(int dmabuf_fd)
++{
++	struct dma_buf_export_sync_file data = {
++		.flags = DMA_BUF_SYNC_READ,
++		.fd = -1,
++	};
++	int ret;
++	do {
++		ret = ioctl(dmabuf_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &data);
++	} while (ret < 0 && errno == EINTR);
++	if (ret < 0) {
++		if ((errno == ENOTTY || errno == ENOSYS) && !ioctl_unsupported_logged) {
++			ioctl_unsupported_logged = true;
++			wlr_log(WLR_ERROR,
++				"latchReadyBuffers: DMA_BUF_IOCTL_EXPORT_SYNC_FILE unsupported (%s)",
++				strerror(errno));
++		}
++		return -1;
++	}
++	return data.fd;
++}
++
++static bool
++sync_file_is_signaled(int sync_fd)
++{
++	struct pollfd pfd = {
++		.fd = sync_fd,
++		.events = POLLIN,
++	};
++	int ret;
++	do {
++		ret = poll(&pfd, 1, 0);
++	} while (ret < 0 && errno == EINTR);
++	/* Treat signaled (ret > 0) or unexpected poll error (ret < 0) as ready. */
++	return ret != 0;
++}
++
++static int
++merge_sync_files(int fd1, int fd2)
++{
++#ifdef SYNC_IOC_MERGE
++	struct sync_merge_data data = {
++		.name = "labwc-latch",
++		.fd2 = fd2,
++		.fence = -1,
++	};
++	int ret;
++	do {
++		ret = ioctl(fd1, SYNC_IOC_MERGE, &data);
++	} while (ret < 0 && errno == EINTR);
++	if (ret == 0 && data.fence >= 0) {
++		close(fd1);
++		close(fd2);
++		return data.fence;
++	}
++#endif
++	close(fd2);
++	return fd1;
++}
++
++static int
++export_unsignaled_sync_file(const struct wlr_dmabuf_attributes *attribs)
++{
++	int merged_fd = -1;
++	int n_planes = attribs->n_planes;
++	if (n_planes > WLR_DMABUF_MAX_PLANES) {
++		n_planes = WLR_DMABUF_MAX_PLANES;
++	}
++	for (int i = 0; i < n_planes; i++) {
++		int fd = attribs->fd[i];
++		if (fd < 0) {
++			continue;
++		}
++		bool dup_plane = false;
++		for (int j = 0; j < i; j++) {
++			if (attribs->fd[j] == fd) {
++				dup_plane = true;
++				break;
++			}
++		}
++		if (dup_plane) {
++			continue;
++		}
++
++		int sync_fd = export_plane_read_sync_file(fd);
++		if (sync_fd < 0) {
++			if (merged_fd >= 0) {
++				close(merged_fd);
++			}
++			return -1;
++		}
++		if (sync_file_is_signaled(sync_fd)) {
++			close(sync_fd);
++			continue;
++		}
++		if (merged_fd < 0) {
++			merged_fd = sync_fd;
++		} else {
++			merged_fd = merge_sync_files(merged_fd, sync_fd);
++		}
++	}
++	return merged_fd;
++}
++#else
++static int
++export_unsignaled_sync_file(const struct wlr_dmabuf_attributes *attribs)
++{
++	return -1;
++}
++#endif
++
++static int
++handle_sync_file_ready(int fd, uint32_t mask, void *data)
++{
++	struct latch_commit *commit = data;
++	struct wlr_surface *surface = commit->surface;
++	uint32_t cached_seq = commit->cached_seq;
++
++	/* Free before unlocking in case commit listeners destroy the surface. */
++	latch_commit_destroy(commit);
++	wlr_surface_unlock_cached(surface, cached_seq);
++	return 0;
++}
++
++static void
++handle_commit_surface_destroy(struct wl_listener *listener, void *data)
++{
++	struct latch_commit *commit =
++		wl_container_of(listener, commit, surface_destroy);
++	/*
++	 * Do not call wlr_surface_unlock_cached() here: wlr_surface is in
++	 * surface_handle_resource_destroy() and will free surface->cached
++	 * directly without committing it.
++	 */
++	latch_commit_destroy(commit);
++}
++
++static void
++handle_surface_client_commit(struct wl_listener *listener, void *data)
++{
++	if (!rc.latch_ready_buffers) {
++		return;
++	}
++
++	struct latch_surface *ls =
++		wl_container_of(listener, ls, client_commit);
++	struct wlr_surface *surface = ls->surface;
++
++	if (!(surface->pending.committed & WLR_SURFACE_STATE_BUFFER)
++			|| !surface->pending.buffer) {
++		return;
++	}
++
++	struct wlr_dmabuf_attributes attribs = {0};
++	if (!wlr_buffer_get_dmabuf(surface->pending.buffer, &attribs)) {
++		return;
++	}
++
++	int sync_fd = export_unsignaled_sync_file(&attribs);
++	if (sync_fd < 0) {
++		stat_ready++;
++		return;
++	}
++
++	struct latch_commit *commit = znew(*commit);
++	commit->surface = surface;
++	commit->sync_fd = sync_fd;
++	commit->event_source = wl_event_loop_add_fd(server.wl_event_loop,
++		sync_fd, WL_EVENT_READABLE, handle_sync_file_ready, commit);
++	if (!commit->event_source) {
++		wlr_log(WLR_ERROR,
++			"latchReadyBuffers: failed to add sync_file fd to event loop");
++		close(sync_fd);
++		free(commit);
++		return;
++	}
++
++	commit->cached_seq = wlr_surface_lock_pending(surface);
++	commit->surface_destroy.notify = handle_commit_surface_destroy;
++	wl_signal_add(&surface->events.destroy, &commit->surface_destroy);
++	wl_list_insert(&active_commits, &commit->link);
++
++	stat_delayed++;
++	if (!first_delay_logged) {
++		first_delay_logged = true;
++		wlr_log(WLR_ERROR,
++			"latchReadyBuffers: delaying first unfinished dma-buf commit (seq=%" PRIu32 ")",
++			commit->cached_seq);
++	}
++}
++
++static void
++handle_surface_destroy(struct wl_listener *listener, void *data)
++{
++	struct latch_surface *ls = wl_container_of(listener, ls, destroy);
++	latch_surface_destroy(ls);
++}
++
++static void
++handle_new_surface(struct wl_listener *listener, void *data)
++{
++	struct wlr_surface *surface = data;
++	struct latch_surface *ls = znew(*ls);
++	ls->surface = surface;
++	ls->client_commit.notify = handle_surface_client_commit;
++	wl_signal_add(&surface->events.client_commit, &ls->client_commit);
++	ls->destroy.notify = handle_surface_destroy;
++	wl_signal_add(&surface->events.destroy, &ls->destroy);
++	wl_list_insert(&active_surfaces, &ls->link);
++}
++
++void
++latch_init(void)
++{
++	wl_list_init(&active_surfaces);
++	wl_list_init(&active_commits);
++	latch_initialized = true;
++	latch_enabled = rc.latch_ready_buffers;
++	first_delay_logged = false;
++	ioctl_unsupported_logged = false;
++	stat_delayed = 0;
++	stat_ready = 0;
++
++	new_surface_listener.notify = handle_new_surface;
++	wl_signal_add(&server.compositor->events.new_surface,
++		&new_surface_listener);
++
++	if (latch_enabled) {
++		wlr_log(WLR_ERROR, "latchReadyBuffers: enabled");
++	}
++}
++
++void
++latch_reconfigure(void)
++{
++	if (!latch_initialized) {
++		return;
++	}
++	if (rc.latch_ready_buffers == latch_enabled) {
++		return;
++	}
++	latch_enabled = rc.latch_ready_buffers;
++	if (!latch_enabled) {
++		uint64_t released_now = 0;
++		while (!wl_list_empty(&active_commits)) {
++			struct latch_commit *commit =
++				wl_container_of(active_commits.next, commit, link);
++			struct wlr_surface *surface = commit->surface;
++			uint32_t cached_seq = commit->cached_seq;
++			latch_commit_destroy(commit);
++			wlr_surface_unlock_cached(surface, cached_seq);
++			released_now++;
++		}
++		wlr_log(WLR_ERROR,
++			"latchReadyBuffers: disabled (delayed=%" PRIu64
++			", ready=%" PRIu64 ", released=%" PRIu64 ")",
++			stat_delayed, stat_ready, released_now);
++	} else {
++		first_delay_logged = false;
++		stat_delayed = 0;
++		stat_ready = 0;
++		wlr_log(WLR_ERROR, "latchReadyBuffers: enabled");
++	}
++}
++
++void
++latch_finish(void)
++{
++	if (!latch_initialized) {
++		return;
++	}
++	while (!wl_list_empty(&active_commits)) {
++		struct latch_commit *commit =
++			wl_container_of(active_commits.next, commit, link);
++		latch_commit_destroy(commit);
++	}
++	while (!wl_list_empty(&active_surfaces)) {
++		struct latch_surface *ls =
++			wl_container_of(active_surfaces.next, ls, link);
++		latch_surface_destroy(ls);
++	}
++	wl_list_remove(&new_surface_listener.link);
++	latch_initialized = false;
++}
+diff --git a/src/meson.build b/src/meson.build
+index 727206f..95a3616 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -7,6 +7,7 @@ labwc_sources = files(
+   'edges.c',
+   'idle.c',
+   'interactive.c',
++  'latch.c',
+   'layers.c',
+   'magnifier.c',
+   'main.c',
+diff --git a/src/server.c b/src/server.c
+index a9b63d8..7d94f1e 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -63,6 +63,7 @@
+ #include "idle.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
++#include "latch.h"
+ #include "layers.h"
+ #include "magnifier.h"
+ #include "menu/menu.h"
+@@ -123,6 +124,7 @@ reload_config_and_theme(void)
+ 	resize_indicator_reconfigure();
+ 	kde_server_decoration_update_default();
+ 	workspaces_reconfigure();
++	latch_reconfigure();
+ 
+ 	wl_event_loop_add_idle(server.wl_event_loop, nag_show_callback, NULL);
+ }
+@@ -720,6 +722,7 @@ server_init(void)
+ 		wlr_log(WLR_ERROR, "unable to create the wlroots compositor");
+ 		exit(EXIT_FAILURE);
+ 	}
++	latch_init();
+ 	wlr_subcompositor_create(server.wl_display);
+ 
+ 	struct wlr_data_device_manager *device_manager = NULL;
+@@ -907,6 +910,7 @@ server_finish(void)
+ 	output_finish();
+ 	xdg_shell_finish();
+ 	layers_finish();
++	latch_finish();
+ 	kde_server_decoration_finish();
+ 	xdg_server_decoration_finish();
+ 	wl_list_remove(&server.new_constraint.link);
+-- 
+2.49.0
+

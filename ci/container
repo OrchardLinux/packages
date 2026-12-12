@@ -110,7 +110,8 @@ fi
 # CONTAINER_IMAGE: another image of this architecture (ci/build-package's builder
 # image). CONTAINER_KEEP=1: the container stays after it ends, to be committed.
 [[ -z ${CONTAINER_IMAGE:-} ]] || image=$CONTAINER_IMAGE
+# ${a[@]+"${a[@]}"}: bash 3.2 (macOS) takes an empty array for an unbound variable.
 remove=(--rm)
 [[ ${CONTAINER_KEEP:-} != 1 ]] || remove=()
-exec "$engine" run "${remove[@]}" --platform "$platform" -e ORCHARD_ARCH="${arch#alpine-}" -e RANK_MIRRORS_ARCH="$arch" \
-  "${options[@]}" "$image" "${wrap[@]}" "$@"
+exec "$engine" run ${remove[@]+"${remove[@]}"} --platform "$platform" -e ORCHARD_ARCH="${arch#alpine-}" -e RANK_MIRRORS_ARCH="$arch" \
+  ${options[@]+"${options[@]}"} "$image" ${wrap[@]+"${wrap[@]}"} "$@"

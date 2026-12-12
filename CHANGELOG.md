@@ -28,6 +28,36 @@ to `main` publishes every changed version at once, so when merging, rename
 - Pages in Omaweb flick like a tablet's, with the same feel as the Qt
   apps.
 
+### labwc 1:0.20.2-25
+
+- The compositor gives its screen buffers back when the screen is idle or a
+  fullscreen app draws directly, up to about 25-50 MB less memory on a large
+  iPad (each buffer is 12.6 MB at 1536x2048). It draws black behind
+  fullscreen windows, so the wallpaper no longer shows through a fullscreen
+  Firefox (Berkay Kösebay).
+
+### omarchy-a 0.5.0-5, omarchy-a-dev
+
+- Takes the place of `power-profiles-daemon`: Omarchy A brings its own
+  power profiles service, which answers the same requests (Power saver,
+  Balanced, Performance) on Apple A-chips, where power-profiles-daemon
+  changes nothing. Installing Omarchy A removes power-profiles-daemon.
+
+## 2026-12-11
+
+### omarchy-a 0.5.0-3, omarchy-a-dev
+
+- Installs what the iPhone XR, XS and XS Max haptics need (`feedbackd`,
+  `alsa-utils`, `libpipewire`), so the Taptic Engine buzzes for programs
+  that ask for a vibration.
+
+### omarchy-a 0.5.0-2, omarchy-a-dev
+
+- Thai, Chinese, Japanese, Korean, Hindi and the other scripts DejaVu lacks
+  show as letters instead of empty boxes, in Firefox, Omaweb, the terminal and
+  the shell: Omarchy A installs upstream Omarchy's Noto fonts (`noto-fonts`,
+  `noto-fonts-cjk`), about 400 MiB on disk.
+
 ### Alpine repository
 
 - The apk repository is signed with a fixed key now

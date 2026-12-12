@@ -1,7 +1,8 @@
 # Orchard: Labwc with the tablet patches in ../patches (touch input fixes, the
 # bottom-edge swipe, session transitions (and the boot splash held until the
 # shell has drawn), the overview, facts for the
-# on-screen keyboard), in the place of
+# on-screen keyboard, idle output buffers released during direct scan-out
+# and once the output is idle, and a black fullscreen backdrop), in the place of
 # Arch's labwc. The name is Arch's and [orchard] is listed first, so
 # `pacman -S labwc` and `pacman -Syu` take this one; the epoch puts it above
 # whatever Arch build a tablet already has.
@@ -19,7 +20,7 @@ pkgname=labwc
 _commit=97f28877a343e062f3178d201f0248cd9c2610cf
 epoch=1
 pkgver=0.20.2
-pkgrel=18
+pkgrel=25
 pkgdesc='stacking wayland compositor with look and feel from openbox, with OrchardLinux tablet patches'
 url="https://github.com/labwc/labwc"
 arch=('aarch64' 'armv7h')
@@ -73,6 +74,12 @@ _patches=(
   0013-bottom-swipe-overview.patch
   0014-overview-home.patch
   0015-handover-read-10bit-as-abgr8888.patch
+  0016-release-buffers-on-scanout.patch
+  0017-release-idle-buffers.patch
+  0018-maximized-direct-scanout.patch
+  0019-latch-ready-buffers.patch
+  0020-fullscreen-backdrop.patch
+  0021-default-on-buffer-release-backdrop.patch
 )
 source=("labwc-${_commit}.tar.gz::https://codeload.github.com/labwc/labwc/tar.gz/${_commit}"
         "${_patches[@]}")
@@ -91,7 +98,13 @@ sha256sums=('022676dbcbf6b6206b97d7bac8a339c8a0203e3e99693107c15b5a6183e4b0ea'
             '25320a75f762fafe91dc441198e61b34cc28e247438b9b68f90dffaf93ba4528'
             '74df92f56f9b19ea2b920574e5ffc15ef226e4c69e12ba0a3cf8ce41adf3dc2b'
             '6d52a4c3a13f8441d756c034bb15d9a5d35c83906089bf499915180d14dd0aa0'
-            'e7c55db3cbf7116aa9fd9af1481e79cc5027e6004c1b454aed2ac4cc4a0afb58')
+            'e7c55db3cbf7116aa9fd9af1481e79cc5027e6004c1b454aed2ac4cc4a0afb58'
+            '275b42f43ba884e9a00a76ef7f4c01ac86a3349baf2c79f9c2b0563fb95debf7'
+            'c44b8547ee4241424d94538b48488bb1d6eb46b527b6487a5be2e4a817e6c837'
+            '3528046aae8bc3a4b361bf26f1936996f5212fe3083069f41be2f0e20d6364a7'
+            '1e44075ca9a58fb8e7328c394846c514c2224e90761294a76535dcd1f6732951'
+            'b8d4cb1d4b4e01f25afe7dcd67c901af81e21223b4b53e6391e893688c0d438d'
+            '69fa4089e1db2a713099a2ff7b287b84577ba6b39c34ae3111325baf74a68579')
 
 prepare() {
   local patch

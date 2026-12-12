@@ -3,8 +3,8 @@
   "repository": "OrchardLinux/omaweb",
   "branch": "main",
   "version": "0.1.1",
-  "revision": 108,
-  "commit": "656f9372056a51e6e5aa47cfcc5eddd7cc0e1297",
-  "url": "https://github.com/OrchardLinux/omaweb/archive/656f9372056a51e6e5aa47cfcc5eddd7cc0e1297.tar.gz",
-  "sha256": "310f116d4e957eff7e4a29b67b7b706f1e93cc670c7daed9743e6dde9dc8dc1c"
+  "revision": 116,
+  "commit": "8d215caa21fd899f5643ff2f3e463d2532bffce6",
+  "url": "https://github.com/OrchardLinux/omaweb/archive/8d215caa21fd899f5643ff2f3e463d2532bffce6.tar.gz",
+  "sha256": "3886cf4c797ad2dc5e72a353309ebaa64aa27224bcb2dc68614024ce70e38ddb"
 }

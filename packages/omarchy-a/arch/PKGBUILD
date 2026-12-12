@@ -18,7 +18,7 @@
 
 pkgname=omarchy-a
 pkgver=0.5.0
-pkgrel=1
+pkgrel=5
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omarchy-a'
@@ -33,6 +33,9 @@ depends=(
   wlroots0.20
   quickshell
   qt6-imageformats
+  # Upstream Omarchy's Qt platform theme: Qt apps in the theme's colors.
+  # 64-bit from upstream Omarchy's repository, ARMv7 from [orchard].
+  qtengine
   # Background picker thumbnails and cache checks.
   diffutils
   libvips
@@ -46,6 +49,11 @@ depends=(
   ttf-dejavu
   ttf-jetbrains-mono-nerd
   ttf-nerd-fonts-symbols
+  # Letters of every other script (Thai, Devanagari, Arabic, Hebrew, ...) and
+  # of Chinese, Japanese and Korean, which DejaVu lacks; upstream Omarchy's
+  # Noto set, so pages and terminals show them instead of empty boxes.
+  noto-fonts
+  noto-fonts-cjk
   # Colour emoji in foot, TUIs and Firefox.
   noto-fonts-emoji
   firefox
@@ -75,6 +83,9 @@ depends=(
   iio-sensor-proxy
   xdg-desktop-portal
   xdg-desktop-portal-wlr
+  feedbackd
+  alsa-utils
+  libpipewire
   pipewire
   pipewire-pulse
   wireplumber
@@ -103,7 +114,11 @@ depends_armv7h=(omacalc omarchy-speedtest)
 # jq: package() lays upstream's English command texts under ours (desktop/install-tree).
 makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-libs jq)
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
-conflicts=(omarchy)
+# Omarchy A's own power profiles daemon (omarchy-powerprofilesd) answers
+# power-profiles-daemon's D-Bus names and ships the same powerprofilesctl and
+# D-Bus files; power-profiles-daemon's drivers do nothing on Apple A-chips.
+conflicts=(omarchy power-profiles-daemon)
+provides=(power-profiles-daemon)
 install=omarchy-a.install
 _commit=8d0d0f45dd6b7edfaea9b05f13da641a7727a92c
 _omarchy=e6aec9716dbb8748e0d4e66ff927cb7b04a2e17a

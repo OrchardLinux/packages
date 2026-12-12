@@ -72,7 +72,7 @@ fi
 # This package's tree in ORCHARD_PACKAGE_SOURCE, if it names one.
 tree=
 IFS=, read -r -a sources <<<"${ORCHARD_PACKAGE_SOURCE:-}"
-for item in "${sources[@]}"; do [[ ${item%%=*} != "$package" ]] || tree=${item#*=}; done
+for item in ${sources[@]+"${sources[@]}"}; do [[ ${item%%=*} != "$package" ]] || tree=${item#*=}; done
 tree=${tree/#\~/$HOME}
 [[ -z $tree || $keep == 1 ]] || { echo "ci/build-package: ORCHARD_PACKAGE_SOURCE is for local builds of a package that keeps its build" >&2; exit 2; }
 
