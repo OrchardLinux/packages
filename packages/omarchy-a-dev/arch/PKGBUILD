@@ -24,7 +24,7 @@
 
 pkgname=omarchy-a-dev
 pkgver=0.5.0.1344.g99436263a08
-pkgrel=1
+pkgrel=2
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omarchy-a'
@@ -120,7 +120,11 @@ depends_armv7h=(omacalc omarchy-speedtest)
 # jq: package() lays upstream's English command texts under ours (desktop/install-tree).
 makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-libs jq)
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
-conflicts=(omarchy)
+# Omarchy A's own power profiles daemon (omarchy-powerprofilesd) answers
+# power-profiles-daemon's D-Bus names and ships the same powerprofilesctl and
+# D-Bus files; power-profiles-daemon's drivers do nothing on Apple A-chips.
+conflicts=(omarchy power-profiles-daemon)
+provides=(power-profiles-daemon)
 install=omarchy-a.install
 _commit=99436263a081c7bcd2ffebfe6e7b8d1557a5b60d
 _omarchy=e6aec9716dbb8748e0d4e66ff927cb7b04a2e17a
