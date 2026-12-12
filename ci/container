@@ -16,13 +16,31 @@
 #
 # Docker runs it, as on GitHub's runners; where no Docker daemon answers (a
 # Mac with Podman's VM), Podman does. CONTAINER_ENGINE=docker|podman chooses.
+#
+#   ci/container --engine           print the engine (docker or podman)
+#   ci/container --host             print the architecture the engine's kernel
+#                                   runs natively (aarch64 or x86_64)
+#   ci/container --emulated ARCH    exit 0 if ARCH's containers run under
+#                                   emulation (qemu) on this host, else 1
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 engine=${CONTAINER_ENGINE:-}
 if [[ -z $engine ]]; then
   if command -v docker >/dev/null && docker info >/dev/null 2>&1; then engine=docker; else engine=podman; fi
 fi
+host_arch() {
+  local machine
+  if [[ $engine == podman ]]; then machine=$(podman info --format '{{.Host.Arch}}'); else machine=$(docker info --format '{{.Architecture}}'); fi
+  case "$machine" in arm64|aarch64) echo aarch64 ;; amd64|x86_64) echo x86_64 ;; *) echo "$machine" ;; esac
+}
+query=
+case "${1:-}" in
+  --engine) echo "$engine"; exit 0 ;;
+  --host) host_arch; exit 0 ;;
+  --emulated) query=emulated; shift ;;
+esac
 arch=$1; shift
+if [[ $query == emulated && $(host_arch) != aarch64 ]]; then exit 0; fi
 options=()
 for ((i = 1; i <= $#; i++)); do
   if [[ ${!i} == -- ]]; then options=("${@:1:i-1}"); shift "$i"; break; fi
@@ -46,6 +64,8 @@ case "$arch" in
       rm -f -- "$archive"
     fi ;;
   alpine-aarch64) platform=linux/arm64; wrap=() ;;
+  # An x86_64 host's own Arch Linux, for its native compilers (ci/container-native-clang).
+  native-x86_64) platform=linux/amd64; wrap=() ;;
   alpine-armv7) platform=linux/arm/v7; wrap=(linux32) ;;
   *) echo "ci/container: unknown architecture $arch" >&2; exit 2 ;;
 esac
@@ -82,5 +102,16 @@ if (( ${#wrap[@]} )); then
   machine=${machine##*$'\n'}  # after what a first pull of the image printed
   [[ $machine != armv7l ]] || wrap=()
 fi
-exec "$engine" run --rm --platform "$platform" -e ORCHARD_ARCH="${arch#alpine-}" -e RANK_MIRRORS_ARCH="$arch" \
-  "${options[@]}" "$image" "${wrap[@]}" "$@"
+if [[ $query == emulated ]]; then
+  # A 32-bit container the CPU runs itself has linux32's armv8l; under qemu-arm it says armv7l.
+  [[ $arch == armv7h || $arch == alpine-armv7 ]] && (( ${#wrap[@]} == 0 ))
+  exit
+fi
+# CONTAINER_IMAGE: another image of this architecture (ci/build-package's builder
+# image). CONTAINER_KEEP=1: the container stays after it ends, to be committed.
+[[ -z ${CONTAINER_IMAGE:-} ]] || image=$CONTAINER_IMAGE
+# ${a[@]+"${a[@]}"}: bash 3.2 (macOS) takes an empty array for an unbound variable.
+remove=(--rm)
+[[ ${CONTAINER_KEEP:-} != 1 ]] || remove=()
+exec "$engine" run ${remove[@]+"${remove[@]}"} --platform "$platform" -e ORCHARD_ARCH="${arch#alpine-}" -e RANK_MIRRORS_ARCH="$arch" \
+  ${options[@]+"${options[@]}"} "$image" ${wrap[@]+"${wrap[@]}"} "$@"

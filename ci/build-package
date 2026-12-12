@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build one package of one base for one architecture into out/. Needs Docker
-# on an arm64 host; with CCACHE=1 the compiler cache is kept in .ccache/.
+# or Podman; with CCACHE=1 the compiler cache is kept in .ccache/.
 #
 #   ci/build-package BASE PACKAGE ARCH VERSION      BASE: arch or alpine
 #
@@ -9,8 +9,37 @@
 #   LOCAL_REPO=DIR  packages built before this one (*.pkg.tar.zst, Arch only):
 #                   the build takes them ahead of the published [orchard]
 #   PACKAGER=TEXT   the packager the package names (default: the CI's)
-#   NATIVE_CLANG=1  armv7h: compile with the host's own 64-bit clang and lld
-#                   (tools/pkgrepo NATIVE_CLANG; ci/container-native-clang)
+#   NATIVE_CLANG=1  compile with the host's own clang and lld, where the
+#                   container runs under emulation (tools/pkgrepo NATIVE_CLANG;
+#                   ci/container-native-clang). CI: armv7h WebKit. Outside CI
+#                   it is the default for the packages with a compiler cache
+#                   on a host that emulates ARCH (an x86_64 host, or armv7h on
+#                   an arm64 CPU without 32-bit mode); NATIVE_CLANG=0 turns it off.
+#   ORCHARD_PACKAGE_SOURCE=NAME=DIR[,NAME=DIR...]
+#                   build package NAME from the source tree DIR (a checkout of
+#                   its source, such as OrchardLinux/mesa) in place of the one
+#                   the recipe pins; packages that keep their build only
+#                   (below). The package keeps the recipe's version, and its
+#                   kept build stays in DIR/.orchard-out/. tools/pkgrepo local
+#                   reads it too; `orchard build --mesa DIR` sets it.
+#
+# Outside CI (no CI in the environment), an Arch package whose builds are
+# long (tools/pkgrepo traits: keep_build; Mesa) keeps what makes a second
+# build fast, so that a build of an unchanged or slightly changed source takes
+# seconds of compiling instead of the whole build:
+#   - its builder image, localhost/orchard-packages-builder:PACKAGE-ARCH-KEY:
+#     the container fully updated, with what the recipe needs installed (and
+#     the host's compilers, with NATIVE_CLANG). Made again once a day, when
+#     the recipe needs other packages, or when these scripts change;
+#   - its build directory, in the volume orchard-packages-build-PACKAGE-ARCH:
+#     the recipe's sources, extracted again only when the recipe changes, and
+#     the build tree, where ninja compiles only what changed;
+#   - its compiler cache, in the volume orchard-packages-ccache-PACKAGE-ARCH.
+# Built from a tree (ORCHARD_PACKAGE_SOURCE), the build directory and the
+# compiler cache are in the tree instead: TREE/.orchard-out/packages/PACKAGE-ARCH/.
+# KEEP_BUILD=0 builds it the CI's way instead. To free the space:
+#   podman volume rm orchard-packages-build-mesa-aarch64 orchard-packages-ccache-mesa-aarch64
+#   podman rmi $(podman images -q 'localhost/orchard-packages-builder')
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(dirname "$here")
@@ -19,24 +48,105 @@ out=${OUT:-$repo/out}
 mkdir -p "$out"
 mounts=(-v "$repo:/repo:ro,z" -v "$out:/out:z")
 [[ -z ${PACKAGER:-} ]] || mounts+=(-e PACKAGER)
-if [[ ${CCACHE:-} == 1 ]]; then
-  mkdir -p "$repo/.ccache"
-  mounts+=(-v "$repo/.ccache:/ccache:z")
-fi
 if [[ $base == alpine ]]; then
+  if [[ ${CCACHE:-} == 1 ]]; then
+    mkdir -p "$repo/.ccache"
+    mounts+=(-v "$repo/.ccache:/ccache:z")
+  fi
   # The signing key, when the repository has one (docs/signing.md); else abuild makes one for this build.
   [[ -z ${ORCHARD_APK_KEY:-} ]] || mounts+=(-e ORCHARD_APK_KEY)
-  "$here/container" "alpine-$arch" "${mounts[@]}" -- sh /repo/ci/container-build-alpine "$package" "$version"
-else
-  # The published repository, for what the package needs from it.
-  mounts+=(-e ORCHARD_SERVER_BASE="https://github.com/${GITHUB_REPOSITORY:-OrchardLinux/packages}/releases/download")
-  [[ -z ${LOCAL_REPO:-} ]] || mounts+=(-v "$(cd "$LOCAL_REPO" && pwd):/local:ro,z")
-  if [[ ${NATIVE_CLANG:-} == 1 && $arch == armv7h ]]; then
-    native=$(mktemp -d)
-    # Root's files in the container: removed by a container too.
-    trap '"$here/container" aarch64 -v "$native:/native:z" -- rm -rf /native/usr; rmdir -- "$native"' EXIT
-    "$here/container" aarch64 -v "$repo:/repo:ro,z" -v "$native:/native:z" -- bash /repo/ci/container-native-clang
-    mounts+=(-v "$native:/native:ro,z")
+  exec "$here/container" "alpine-$arch" "${mounts[@]}" -- sh /repo/ci/container-build-alpine "$package" "$version"
+fi
+
+# What the recipe's builds are like (tools/pkgrepo traits): {"ccache": …, "keep_build": …}.
+trait() { python3 -c 'import json, sys; print(int(json.loads(sys.argv[1])[sys.argv[2]]))' "$traits" "$1"; }
+traits=$(python3 "$repo/tools/pkgrepo" traits "$package")
+keep=0
+if [[ -z ${CI:-} ]]; then
+  [[ $(trait keep_build) == 0 || ${KEEP_BUILD:-} == 0 ]] || keep=1
+  if [[ -z ${NATIVE_CLANG:-} && $(trait ccache) == 1 ]] && "$here/container" --emulated "$arch"; then
+    echo "ci/build-package: this host runs $arch under emulation; compiling with its own clang and lld" >&2
+    NATIVE_CLANG=1
+  fi
+fi
+# This package's tree in ORCHARD_PACKAGE_SOURCE, if it names one.
+tree=
+IFS=, read -r -a sources <<<"${ORCHARD_PACKAGE_SOURCE:-}"
+for item in ${sources[@]+"${sources[@]}"}; do [[ ${item%%=*} != "$package" ]] || tree=${item#*=}; done
+tree=${tree/#\~/$HOME}
+[[ -z $tree || $keep == 1 ]] || { echo "ci/build-package: ORCHARD_PACKAGE_SOURCE is for local builds of a package that keeps its build" >&2; exit 2; }
+
+# The published repository, for what the package needs from it.
+mounts+=(-e ORCHARD_SERVER_BASE="https://github.com/${GITHUB_REPOSITORY:-OrchardLinux/packages}/releases/download")
+[[ -z ${LOCAL_REPO:-} ]] || mounts+=(-v "$(cd "$LOCAL_REPO" && pwd):/local:ro,z")
+# The host's clang and lld into a directory the build container mounts as /native.
+native_compilers() {
+  [[ ${NATIVE_CLANG:-} == 1 ]] || return 0
+  native=$(mktemp -d)
+  host=$("$here/container" --host)
+  [[ $host == aarch64 ]] || host=native-$host
+  # Root's files in the container: removed by a container too.
+  trap '"$here/container" "$host" -v "$native:/native:z" -- rm -rf /native/usr; rmdir -- "$native"' EXIT
+  "$here/container" "$host" -v "$repo:/repo:ro,z" -v "$native:/native:z" -- bash /repo/ci/container-native-clang
+  mounts+=(-v "$native:/native:ro,z")
+}
+
+if [[ $keep == 0 ]]; then
+  native_compilers
+  if [[ ${CCACHE:-} == 1 ]]; then
+    mkdir -p "$repo/.ccache"
+    mounts+=(-v "$repo/.ccache:/ccache:z")
   fi
   "$here/container" "$arch" "${mounts[@]}" -- bash /repo/ci/container-build "$package" "$version"
+  exit
 fi
+
+engine=$("$here/container" --engine)
+# A build from a source tree keeps its build directory and compiler cache in
+# the tree, in .orchard-out/packages/PACKAGE-ARCH/ (which git ignores, by the
+# .gitignore there), as orchard keeps a kernel tree's build: deleting the tree
+# or its .orchard-out frees it. The recipe's own source keeps them in volumes.
+if [[ -n $tree ]]; then
+  tree=$(cd "$tree" && pwd)
+  kept=$tree/.orchard-out/packages/$package-$arch
+  mkdir -p "$kept/build" "$kept/ccache"
+  [[ -f $tree/.orchard-out/.gitignore ]] || printf '*\n' > "$tree/.orchard-out/.gitignore"
+  mounts+=(-v "$kept/ccache:/ccache:z" -e ORCHARD_KEPT_IN_HOST=1)
+  kept_build=(-v "$kept/build:/build/$package:z")
+else
+  mounts+=(-v "orchard-packages-ccache-$package-$arch:/ccache")
+  kept_build=(-v "orchard-packages-build-$package-$arch:/build/$package")
+fi
+# The builder image: what makes it, the packages the recipe needs, today.
+needs=$(cd "$repo/packages/$package/arch" && bash -c 'source ./PKGBUILD >/dev/null 2>&1
+  for list in depends makedepends checkdepends; do
+    eval "printf \"%s\n\" \"\${${list}[@]}\" \"\${${list}_$1[@]}\""
+  done' _ "$arch" | sort -u)
+key=$( {
+  cat "$here/container-build" "$here/prepare-pacman" "$here/tablet-repos" "$here/pacman-download" \
+    "$here/rank-mirrors" "$here/containers.json" "$here/container-native-clang"
+  echo "$needs" "${NATIVE_CLANG:-}" "$(date -u +%F)"
+  # An empty LOCAL_REPO (nothing built before this package) lists nothing, and is no failure.
+  [[ -z ${LOCAL_REPO:-} ]] || (cd "$LOCAL_REPO" && ls -l -- *.pkg.tar.zst 2>/dev/null) || true
+} | shasum -a 256 | cut -c1-16)
+image=localhost/orchard-packages-builder:$package-$arch-$key
+if ! "$engine" image inspect "$image" >/dev/null 2>&1; then
+  echo "ci/build-package: making the builder image $image" >&2
+  container=orchard-packages-prepare-$package-$arch-$$
+  # The image keeps the host's compilers (in /opt/orchard-native): only this run needs /native.
+  build_mounts=("${mounts[@]}")
+  native_compilers
+  CONTAINER_KEEP=1 "$here/container" "$arch" --name "$container" -e ORCHARD_STAGE=prepare "${mounts[@]}" -- \
+    bash /repo/ci/container-build "$package" "$version" ||
+    { "$engine" rm -f "$container" >/dev/null 2>&1 || true; exit 1; }
+  "$engine" commit "$container" "$image" >/dev/null
+  "$engine" rm "$container" >/dev/null
+  # The day's image replaces the one before.
+  "$engine" images --format '{{.Repository}}:{{.Tag}}' |
+    { grep -E "^(localhost/)?orchard-packages-builder:$package-$arch-" || true; } | { grep -v -- "-$key\$" || true; } |
+    while read -r old; do "$engine" rmi "$old" >/dev/null || true; done
+  mounts=("${build_mounts[@]}")
+fi
+mounts+=("${kept_build[@]}" -e ORCHARD_STAGE=build)
+[[ -z $tree ]] || mounts+=(-v "$tree:/source:ro,z")
+CONTAINER_IMAGE=$image "$here/container" "$arch" "${mounts[@]}" -- bash /repo/ci/container-build "$package" "$version"

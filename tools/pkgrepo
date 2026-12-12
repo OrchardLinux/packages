@@ -4,7 +4,9 @@
   pkgrepo check                       every recipe agrees with its source pin
   pkgrepo plan [--package NAME]       which packages the published repositories lack (JSON for CI)
   pkgrepo local --arch ARCH NAME...   for a local build of NAME...: their build order, and which of them
-                                      the published repository lacks as recipe stands (JSON)
+                                      the published repository lacks as recipe stands (JSON); a package
+                                      ORCHARD_PACKAGE_SOURCE names is always built, its tree's state in its key
+  pkgrepo traits NAME                 how NAME's builds go (JSON): compiler cache, kept local build
   pkgrepo record [--base B] [--files DIR] STATE NAME...
                                       note the recipes the named packages were built from in STATE
                                       (with DIR: also each package file's name, size and SHA-256)
@@ -17,6 +19,8 @@
   pkgrepo prune [--base B] --index DB... --assets FILE...
                                       which published package files no given index names any more
   pkgrepo files --base B INDEX        the package files an index names, one per line
+  pkgrepo apk-signer INDEX            the key an apk index is signed with (nothing if unsigned)
+  pkgrepo apk-unsign INDEX            an apk index without its signature, in place, to sign it again
   pkgrepo orchard-release VERSION     the kernel packages to orchard's release VERSION (pkgver, checksums);
                                       never back to an older one
   pkgrepo orchard-dev [TAG]           the dev kernel packages to orchard's newest dev build (or TAG),
@@ -74,6 +78,7 @@ import tarfile
 import tempfile
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ROOT / 'packages'
@@ -88,10 +93,15 @@ CCACHE = {'mesa', 'wpewebkit'}
 # (ci/build-package NATIVE_CLANG): on runners without 32-bit ARM, a 32-bit compiler
 # runs under emulation, and WebKit then takes longer than GitHub's six hours.
 NATIVE_CLANG = {'wpewebkit'}
-# Minutes a build job may take: Qt's base compiles for hours on the 4-core runners.
-# GitHub stops a hosted job at 360.
+# Packages whose local builds (ci/build-package outside CI) keep their builder image, build
+# directory and compiler cache, so that a second build compiles only what changed. Their recipe
+# configures an existing build directory again only when its options change.
+KEEP_BUILD = {'mesa'}
+# Minutes a build job may take. A cold WebKit build took 65 min (armv7h) and 96 min
+# (aarch64) on the 4-core runners (2026-12-10); a stuck one fails at 150, not at
+# GitHub's 360.
 TIMEOUT = 90
-TIMEOUTS = {'wpewebkit': 360}
+TIMEOUTS = {'wpewebkit': 150}
 ORCHARD = 'OrchardLinux/orchard'
 # The published pacman repositories: every package is [orchard]'s, the -dev twins [orchard-edge]'s.
 EDGE = 'orchard-edge'
@@ -392,6 +402,13 @@ def relations(name, arch, base='arch'):
     return needs, words(('provides', 'provides_' + arch)) | {name}
 
 
+def traits(args):
+    """How a package's builds go, for ci/build-package."""
+    if args.name not in names():
+        fail(f'no package {args.name}')
+    print(json.dumps({'ccache': args.name in CCACHE, 'keep_build': args.name in KEEP_BUILD}))
+
+
 def local(args):
     """What a local build of NAMES needs, in build order: each one's version, recipe digest, the
     published version, whether the published package is this recipe's (else it is built), and
@@ -414,15 +431,47 @@ def local(args):
         placed.update(ready)
     indexes = {repository: (published(args.arch, 'arch', repository), state(args.arch, 'arch', repository))
                for repository in {repository_of(name) for name in order}}
+    trees = source_trees()
     rows = []
     for name in order:
         built, digest = recipe(name), recipe_digest(name)
         index, recorded = indexes[repository_of(name)]
         # As plan decides for CI: the published version, and (when recorded) the same recipe.
         current = index.get(name) == built['version'] and recorded.get(name, {}).get('recipe') in (None, digest)
+        if name in trees:
+            # Built from the developer's tree: its state is part of the recipe, so each change builds again.
+            digest = hashlib.sha256((digest + tree_digest(trees[name])).encode()).hexdigest()
+            current = False
         rows.append({'name': name, 'version': built['version'], 'recipe': digest, 'published': index.get(name),
                      'build': not current, 'needs': needs[name]})
     print(json.dumps({'arch': args.arch, 'packages': rows}, indent=2))
+
+
+def source_trees():
+    """ORCHARD_PACKAGE_SOURCE=NAME=DIR[,NAME=DIR...]: local builds of NAME take the source tree DIR
+    in place of the one the recipe pins (ci/build-package)."""
+    trees = {}
+    for item in filter(None, os.environ.get('ORCHARD_PACKAGE_SOURCE', '').split(',')):
+        name, sep, directory = item.partition('=')
+        if not sep or name not in KEEP_BUILD:
+            fail(f'ORCHARD_PACKAGE_SOURCE: {item}: NAME=DIR, NAME one of {", ".join(sorted(KEEP_BUILD))}')
+        if not Path(directory).expanduser().is_dir():
+            fail(f'ORCHARD_PACKAGE_SOURCE: {directory} is no directory')
+        trees[name] = Path(directory).expanduser().resolve()
+    return trees
+
+
+def tree_digest(directory):
+    """A source tree's state, as a build of it sees it: every file's path, size and time (not .git, nor the
+    build kept in its .orchard-out)."""
+    entries = hashlib.sha256()
+    for top, dirs, files in os.walk(directory):
+        dirs[:] = sorted(d for d in dirs if d != '.git' and not (d == '.orchard-out' and Path(top) == Path(directory)))
+        for file in sorted(files):
+            path = Path(top, file)
+            info = path.lstat()
+            entries.update(f'{path.relative_to(directory)}\0{info.st_size}\0{info.st_mtime_ns}\n'.encode())
+    return entries.hexdigest()
 
 
 def waiting(name):
@@ -760,6 +809,38 @@ def files(args):
         print(filename)
 
 
+SIGNATURE = '.SIGN.RSA.'
+
+
+def apk_signature(data):
+    """A signed APKINDEX: (the key's name, the unsigned index). abuild-sign puts the signature's tar,
+    one gzip member, in front of the index apk wrote; unsigned, (None, data)."""
+    stream = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    first = stream.decompress(data)
+    rest = stream.unused_data
+    if not rest:
+        return None, data
+    with tarfile.open(fileobj=io.BytesIO(first), ignore_zeros=True) as archive:
+        names = [member.name for member in archive]
+    if len(names) != 1 or not names[0].startswith(SIGNATURE):
+        return None, data
+    return names[0][len(SIGNATURE):], rest
+
+
+def apk_signer(args):
+    name, _ = apk_signature(Path(args.index).read_bytes())
+    if name:
+        print(name)
+
+
+def apk_unsign(args):
+    index = Path(args.index)
+    name, unsigned = apk_signature(index.read_bytes())
+    if name is None:
+        fail(f'{index}: not signed')
+    index.write_bytes(unsigned)
+
+
 def orchard_follow(kernels, tag=None):
     """Move KERNELS to orchard's newest release (or TAG) if it is newer than their pin: the moved names."""
     try:
@@ -1038,6 +1119,9 @@ def main():
     sub.add_argument('--arch', choices=ARCHES, required=True)
     sub.add_argument('names', nargs='+')
     sub.set_defaults(run=local)
+    sub = commands.add_parser('traits')
+    sub.add_argument('name')
+    sub.set_defaults(run=traits)
     sub = commands.add_parser('record')
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
     sub.add_argument('--repository', choices=REPOSITORIES, default='orchard')
@@ -1080,6 +1164,10 @@ def main():
     sub.add_argument('--base', choices=sorted(BASES), default='arch')
     sub.add_argument('index')
     sub.set_defaults(run=files)
+    for command, run in (('apk-signer', apk_signer), ('apk-unsign', apk_unsign)):
+        sub = commands.add_parser(command)
+        sub.add_argument('index')
+        sub.set_defaults(run=run)
     sub = commands.add_parser('orchard-release')
     sub.add_argument('version')
     sub.set_defaults(run=orchard_release)

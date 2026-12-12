@@ -11,7 +11,7 @@ pkgname=wlroots0.20
 _pkgname=wlroots
 epoch=1
 pkgver=0.20.2
-pkgrel=4
+pkgrel=6
 pkgdesc="Modular Wayland compositor library"
 url="https://gitlab.freedesktop.org/wlroots/wlroots"
 license=('MIT')
@@ -28,13 +28,17 @@ source=("${_pkgname}-${pkgver}.tar.gz::${url}/-/releases/${pkgver}/downloads/${_
         '0002-render-gles2-sample-shared-memory-client-buffers-in-place.patch'
         '0003-text-input-v3-support-version-2.patch'
         '0004-output-reuse-front-buffer-on-same-resolution-modeset.patch'
-        '0005-output-prefer-primary-plane-native-format.patch')
+        '0005-output-prefer-primary-plane-native-format.patch'
+        '0006-scene-direct-scanout-debug-and-transform-feedback.patch'
+        '0007-scene-subsurface-scanout-and-debug.patch')
 sha256sums=('80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733'
             '234879eb7b870b361bab5197409ef30201a09d9f5ab6c3b5715fde9f5ff796b8'
             'f1301387337c41e6b2910e2c839d4120888aed883bcdf7ccdd0421699c328529'
             'd814b1eebe52237c032b0355295cfb42282036520b24450b1b147d66bd84521d'
             '0903bb3a4144cffc7333607d71d93fd90a47abeb7013a1201756ec42084e1343'
-            'f6f2d431b5f3f24decd8549d62f403dc6f4412864637c8e7366405c57b78b02f')
+            'f6f2d431b5f3f24decd8549d62f403dc6f4412864637c8e7366405c57b78b02f'
+            'd3f0fff0de6c82ac7c78b755dc2964ba2731c35874984925a1618bc181a8e424'
+            '55b89145df7652dafdcf38e2a5c5a191ea72d1f0100a491fce594f778dc9a8b0')
 
 prepare() {
 	patch -d "${_pkgname}-${pkgver}" -p1 < 0001-render-pixman-rotate-first-then-blend-for-90-degree.patch
@@ -42,6 +46,8 @@ prepare() {
 	patch -d "${_pkgname}-${pkgver}" -p1 < 0003-text-input-v3-support-version-2.patch
 	patch -d "${_pkgname}-${pkgver}" -p1 < 0004-output-reuse-front-buffer-on-same-resolution-modeset.patch
 	patch -d "${_pkgname}-${pkgver}" -p1 < 0005-output-prefer-primary-plane-native-format.patch
+	patch -d "${_pkgname}-${pkgver}" -p1 < 0006-scene-direct-scanout-debug-and-transform-feedback.patch
+	patch -d "${_pkgname}-${pkgver}" -p1 < 0007-scene-subsurface-scanout-and-debug.patch
 }
 
 build() {

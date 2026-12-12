@@ -5,6 +5,7 @@ import gzip
 import hashlib
 import io
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 import shutil
@@ -72,7 +73,18 @@ class Recipes(unittest.TestCase):
             self.assertEqual(pkgrepo.recipe(name, 'alpine')['arch'], [alpine])
             version = pkgrepo.pin(name)['orchard']
             self.assertEqual(pkgrepo.recipe(name)['version'], version + '-1')
-            self.assertEqual(pkgrepo.recipe(name, 'alpine')['version'], version + '-r0')
+            self.assertRegex(pkgrepo.recipe(name, 'alpine')['version'], rf'^{re.escape(version)}-r[0-9]+$')
+
+    def test_every_alpine_kernel_package_installs_the_repository_key(self):
+        # A system with orchard's kernel trusts the repository: apk refuses an index it does not trust.
+        key = next((ROOT / 'keys').glob('*.rsa.pub'))
+        digest = hashlib.sha512(key.read_bytes()).hexdigest()
+        for path in sorted((ROOT / 'packages').glob('linux-orchard-*/alpine/APKBUILD')):
+            text = path.read_text()
+            self.assertIn(f'\n_key={key.name}\n', text, path)
+            self.assertIn('\t$_key"', text, path)
+            self.assertIn('install -Dm644 "$srcdir/$_key" "$pkgdir/etc/apk/keys/$_key"', text, path)
+            self.assertIn(f'{digest}  $_key\n', text, path)
 
     def test_every_kernel_package_runs_the_same_hooks_and_trigger(self):
         first = ROOT / 'packages/linux-orchard-apple-16k'
@@ -191,7 +203,7 @@ class Plan(unittest.TestCase):
         self.assertEqual(timeouts['labwc'], 90)
         self.assertEqual(timeouts['mesa'], 300)
         # WebKit gets all GitHub gives a hosted job, and a compiler cache.
-        self.assertEqual(timeouts['wpewebkit'], 360)
+        self.assertEqual(timeouts['wpewebkit'], 150)
         caches = {b['package']: b['ccache'] for b in builds}
         self.assertFalse(caches['labwc'])
         self.assertTrue(caches['mesa'])
@@ -328,6 +340,35 @@ class Local(unittest.TestCase):
         rows, _ = self.run_local(self.current(), recorded)
         self.assertEqual([name for name, row in rows.items() if row['build']], ['wlroots0.20'])
 
+
+    def test_a_source_tree_builds_its_package_again_after_each_change(self):
+        # ORCHARD_PACKAGE_SOURCE: Mesa from a developer's tree. Its state is in the key, so the
+        # distribution's build cache never takes the package of an older state of the tree.
+        with tempfile.TemporaryDirectory() as tree:
+            (Path(tree) / 'meson.build').write_text('project()\n')
+            with mock.patch.dict('os.environ', {'ORCHARD_PACKAGE_SOURCE': f'mesa={tree}'}):
+                rows, _ = self.run_local(self.current())
+                self.assertTrue(rows['mesa']['build'])
+                self.assertFalse(rows['labwc']['build'])
+                self.assertNotEqual(rows['mesa']['recipe'], pkgrepo.recipe_digest('mesa'))
+                (Path(tree) / 'meson.build').write_text('project(changed)\n')
+                again, _ = self.run_local(self.current())
+                self.assertNotEqual(again['mesa']['recipe'], rows['mesa']['recipe'])
+                # The build kept in the tree's .orchard-out is not the tree's state.
+                (Path(tree) / '.orchard-out/packages/mesa-aarch64').mkdir(parents=True)
+                (Path(tree) / '.orchard-out/packages/mesa-aarch64/build.ninja').write_text('built\n')
+                kept, _ = self.run_local(self.current())
+                self.assertEqual(kept['mesa']['recipe'], again['mesa']['recipe'])
+            # Only a package that keeps its build takes a tree.
+            with mock.patch.dict('os.environ', {'ORCHARD_PACKAGE_SOURCE': f'labwc={tree}'}), \
+                    self.assertRaises(SystemExit):
+                self.run_local(self.current())
+
+    def test_traits_say_which_builds_are_kept(self):
+        output = io.StringIO()
+        with mock.patch('sys.stdout', output):
+            pkgrepo.traits(SimpleNamespace(name='mesa'))
+        self.assertEqual(json.loads(output.getvalue()), {'ccache': True, 'keep_build': True})
 
 KERNELS = ('linux-orchard-apple-16k', 'linux-orchard-apple-4k', 'linux-orchard-apple-armv7')
 
@@ -493,6 +534,22 @@ class Publish(unittest.TestCase):
         for signed in (True, False):
             self.assertEqual(pkgrepo.entries(apkindex([('linux-orchard-apple-16k', '0.4.0-r0')], signed), 'alpine'),
                              {'linux-orchard-apple-16k': ('0.4.0-r0', 'linux-orchard-apple-16k-0.4.0-r0.apk')})
+
+    def test_an_apk_index_signed_again_keeps_the_index_apk_wrote(self):
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory, 'APKINDEX.tar.gz')
+            unsigned = apkindex([('linux-orchard-apple-16k', '0.4.0-r0')], False)
+            index.write_bytes(apkindex([('linux-orchard-apple-16k', '0.4.0-r0')]))
+            with mock.patch('sys.stdout', new=io.StringIO()) as out:
+                pkgrepo.apk_signer(SimpleNamespace(index=str(index)))
+            self.assertEqual(out.getvalue(), 'orchard.rsa.pub\n')
+            pkgrepo.apk_unsign(SimpleNamespace(index=str(index)))
+            self.assertEqual(index.read_bytes(), unsigned)
+            with mock.patch('sys.stdout', new=io.StringIO()) as out:
+                pkgrepo.apk_signer(SimpleNamespace(index=str(index)))
+            self.assertEqual(out.getvalue(), '')
+            with self.assertRaises(SystemExit):
+                pkgrepo.apk_unsign(SimpleNamespace(index=str(index)))
 
     def test_apk_files_of_neither_index_go(self):
         with tempfile.TemporaryDirectory() as directory:

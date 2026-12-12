@@ -3,9 +3,9 @@
 # replaces linux-orchard-apple-armv7: the dev channel is this package.
 # `tools/pkgrepo bump` moves it to a new dev build when its layer changed.
 pkgname=linux-orchard-dev-apple-armv7
-_tag=dev-20261210.0139
+_tag=dev-20261211.1210
 _platform=apple-armv7
-pkgver=20261210.0139
+pkgver=20261211.1210
 pkgrel=0
 pkgdesc="orchard's dev Linux kernel, modules, device trees and initrd for Apple 32-bit SoCs (A5 to A6X)"
 url="https://github.com/OrchardLinux/orchard"
@@ -18,15 +18,21 @@ replaces="wireless-regdb"
 options="!check !strip !tracedeps"
 install="$pkgname.pre-upgrade $pkgname.pre-deinstall"
 triggers="$pkgname.trigger=/usr/lib/modules/*:/usr/share/orchard:/usr/lib/orchard"
-source="platform-$_platform-$pkgver.tar.gz::$url/releases/download/$_tag/platform-$_platform.tar.gz"
+# The repository's apk key (keys/ of this repository, copied beside the recipe):
+# a system with orchard's kernel trusts the Orchard repository.
+_key=orchardlinux-packages-6b1bb147.rsa.pub
+source="platform-$_platform-$pkgver.tar.gz::$url/releases/download/$_tag/platform-$_platform.tar.gz
+	$_key"
 builddir="$srcdir"
 
 package() {
 	# abuild unpacked the layer into $srcdir: its usr/ is the package.
 	mkdir -p "$pkgdir"
 	cp -a "$srcdir"/usr "$pkgdir"/
+	install -Dm644 "$srcdir/$_key" "$pkgdir/etc/apk/keys/$_key"
 }
 
 sha512sums="
-c7de19e74175badf3fe24fc3954468b86ea050f3e200995305aba9e1b531103e0d4a1ed7f4ccab90e74fd2c5266a1922f33e3610b86bfc49c1a5181824bda4d0  platform-$_platform-$pkgver.tar.gz
+05a52812cbf82d23a40744eda6769c4df8ba5bb4e826ebaff130d3172a96a51eb55449b509402fef670609b63693f508f9f54ae3910a8ffdbef99287059adf50  platform-$_platform-$pkgver.tar.gz
+47ca469dcbba17a569726363f0ff392336c679eda5d4c44602da938f17736990328f1887be6b3fa529aa64925ea53fff8edd1052b04f8a4e466c070c936b2174  $_key
 "

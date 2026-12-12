@@ -31,6 +31,7 @@ built for both.
 | `folio-touch` | yes | yes | Files: Folio with touch mode, from the `touch-mode` branch of [OrchardLinux/folio](https://github.com/OrchardLinux/folio), pinned to a commit until the fork tags a release newer than 0.4.0 (`v0.4.1`; its tag `a0.2.0-1` is no version tag). Provides `folio` and conflicts with upstream Omarchy's. |
 | `omafox` | yes | yes | Firefox follows the Omarchy theme. |
 | `omacalc` | - | yes | Omarchy's calculator, which upstream Omarchy publishes for 64-bit only. |
+| `qtengine` | - | yes | The Qt platform theme Omarchy paints Qt apps in the theme's colors with, from Omarchy's recipe; upstream Omarchy publishes it for 64-bit only. |
 | `omarchy-speedtest` | - | yes | The Network Speed Test's client (`/usr/lib/omarchy/speedtest`), from [omacom/omarchy-speedtest](https://github.com/omacom/omarchy-speedtest), which upstream Omarchy publishes for 64-bit only. Follows its releases. |
 | `yay` | yes | yes | The AUR helper Omarchy's menu runs (Install > AUR, Install > Browser and the others that build from the AUR), from [Jguer/yay](https://github.com/Jguer/yay) with the AUR's recipe. Follows its releases. Arch Linux ARM has none; upstream Omarchy publishes it for 64-bit only, and with `[orchard]` first, 64-bit tablets take ours as well: one package for every board. |
 | `omarchy-a` | yes | yes | Omarchy A's own files: the touch desktop, its configuration and system defaults, from [OrchardLinux/omarchy-a](https://github.com/OrchardLinux/omarchy-a), built with its Makefile. Follows its releases; nothing is built until its first release that builds this way. Conflicts with upstream Omarchy's `omarchy`. |
@@ -95,12 +96,28 @@ has the steps that remain and the entry to use afterwards.
 `gpu-probe` is at `/usr/lib/orchard/gpu-probe`; `/usr/lib/omarchy-a/gpu-probe`
 links to it for omarchy-a's login session.
 
-On Alpine (minimal-linux), unsigned for now too, so apk needs `--allow-untrusted`:
+On Alpine (minimal-linux) the apk index is signed, and apk refuses an index
+whose key it does not trust. Add the key once, then the repository:
 
 ```sh
+wget -O /etc/apk/keys/orchardlinux-packages-6b1bb147.rsa.pub \
+  https://raw.githubusercontent.com/OrchardLinux/packages/main/keys/orchardlinux-packages-6b1bb147.rsa.pub
 echo https://github.com/OrchardLinux/packages/releases/download >> /etc/apk/repositories
-apk update --allow-untrusted
+apk update
 ```
+
+orchard's kernel packages (`linux-orchard-*`) install the key too, so a
+system the Orchard installer set up trusts the repository from the start. A
+system that took its kernel package before the key existed gets it with one
+upgrade, the last one that needs the flag:
+
+```sh
+apk upgrade --allow-untrusted
+```
+
+Until then, from apk-tools 3.0.12 on, every apk command without the flag stops
+with `Refusing to use untrusted repository indexes`. The key belongs to the
+kernel package: removing every kernel package removes it too.
 
 apk asks for `SERVER/ARCH/APKINDEX.tar.gz`, so each architecture's apk
 repository is the release named after it (`aarch64`, `armv7`).
@@ -124,7 +141,7 @@ the `[orchard-edge]` entry. It is signed like `[orchard]` (the same key, once
 it exists: docs/signing.md).
 
 A test tablet installed before kernel packages takes its kernel package once with
-`pacman -S --overwrite '/usr/*' linux-orchard-PLATFORM` (Alpine: `apk add --allow-untrusted linux-orchard-PLATFORM`).
+`pacman -S --overwrite '/usr/*' linux-orchard-PLATFORM` (Alpine: `apk add linux-orchard-PLATFORM`).
 
 ## iOS
 
@@ -289,8 +306,9 @@ from it and a clean `pacman -Dk`. A fresh Alpine container per architecture
 does the same with the apk repository. The kernel packages, which conflict,
 go one at a time, and on those containers, which the Orchard installer did not
 set up, their hooks have to leave `/boot` and `/usr/lib/modules` alone. apk
-indexes are signed with `ORCHARD_APK_KEY` once it exists, until then with a
-key made for each publish.
+indexes are signed with `ORCHARD_APK_KEY`, the private half of `keys/*.rsa.pub`
+(docs/signing.md); every publish signs an index again that carries another
+key's signature, and the Alpine containers trust only that key.
 
 **Builders.** GitHub's free arm64 runners. Alpine packages build with abuild in
 Alpine's official image (the release minimal-linux uses), `armv7` in its
@@ -324,6 +342,56 @@ in its `orchard.local.toml`). It asks `tools/pkgrepo local` which of the image's
 packages have a recipe here that the published repository lacks, and builds those
 with `ci/build-package` (`OUT`: where the package goes, `LOCAL_REPO`: the ones built
 before it, which it builds against).
+
+### Working on Mesa
+
+A local build of Mesa (any `ci/build-package` run outside CI, so every
+`orchard build --packages`) keeps what makes the next one fast
+(`tools/pkgrepo` `KEEP_BUILD`; `ci/build-package` says how):
+
+- its **builder image** (`localhost/orchard-packages-builder:mesa-ARCH-…`), the
+  container fully updated with everything the recipe needs, made again once a
+  day or when the recipe needs other packages;
+- its **build directory** (the volume `orchard-packages-build-mesa-ARCH`): the
+  recipe configures it again only when its options change, and ninja compiles
+  only the files that changed;
+- its **compiler cache** (the volume `orchard-packages-ccache-mesa-ARCH`), for
+  whatever the build directory cannot keep (a new pin, other options).
+
+On an M4 Pro Mac (aarch64, Podman), a first build takes about 4 minutes, the
+same build again about 5 seconds, and after a one-file change about 9. On an
+x86_64 PC (GitHub's 4-core runner), where every build used to take about 80
+minutes: a first build 13 to 28 minutes, the same build again 37 seconds
+(armv7h) to 47–61 seconds (aarch64), a change to a driver's file 38 to 63.
+
+Where the container runs under emulation (an x86_64 PC, which emulates both
+architectures, or an arm64 CPU without 32-bit mode for armv7h), Mesa compiles
+and links with the host's own clang and lld, which the kernel runs directly
+(`ci/container-native-clang`), instead of the container's GCC under qemu.
+
+To build Mesa from your own checkout of
+[OrchardLinux/mesa](https://github.com/OrchardLinux/mesa) instead of the commit
+the recipe pins, run `orchard build` in it, or give it to a distribution's build:
+
+```sh
+cd ~/src/mesa && orchard build --device j71b       # Omarchy A with this Mesa
+cd omarchy-a && orchard build --mesa ~/src/mesa    # the same from the distribution
+```
+
+(or `mesa = "~/src/mesa"` in `orchard.local.toml`). orchard passes the tree to
+the distribution's build as `ORCHARD_PACKAGE_SOURCE=mesa=DIR`, which
+`ci/build-package` and `tools/pkgrepo local` read: every change to the tree
+builds the package again, compiling just what changed. The package keeps the
+recipe's version. Built from a tree, the build directory and the compiler cache
+stay in the tree, in `.orchard-out/packages/mesa-ARCH/` (git ignores it there),
+not in the volumes; deleting that directory frees the space. Without a packages
+checkout beside the tree or the distribution, orchard uses one it keeps in its
+cache.
+
+To free the space of a build from the recipe's own source:
+`podman volume rm orchard-packages-build-mesa-aarch64 orchard-packages-ccache-mesa-aarch64`,
+and of the builder images `podman rmi $(podman images -q localhost/orchard-packages-builder)`.
+`KEEP_BUILD=0` builds as CI does.
 
 ## License
 

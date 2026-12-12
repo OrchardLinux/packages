@@ -23,7 +23,7 @@
 # versions is omarchy-a's /usr/lib/omarchy-a/package-install.
 
 pkgname=omarchy-a-dev
-pkgver=0.5.0.1245.g04384bb9bae
+pkgver=0.5.0.1344.g99436263a08
 pkgrel=1
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
@@ -39,6 +39,9 @@ depends=(
   wlroots0.20
   quickshell
   qt6-imageformats
+  # Upstream Omarchy's Qt platform theme: Qt apps in the theme's colors.
+  # 64-bit from upstream Omarchy's repository, ARMv7 from [orchard].
+  qtengine
   # Background picker thumbnails and cache checks.
   diffutils
   libvips
@@ -52,6 +55,11 @@ depends=(
   ttf-dejavu
   ttf-jetbrains-mono-nerd
   ttf-nerd-fonts-symbols
+  # Letters of every other script (Thai, Devanagari, Arabic, Hebrew, ...) and
+  # of Chinese, Japanese and Korean, which DejaVu lacks; upstream Omarchy's
+  # Noto set, so pages and terminals show them instead of empty boxes.
+  noto-fonts
+  noto-fonts-cjk
   # Colour emoji in foot, TUIs and Firefox.
   noto-fonts-emoji
   firefox
@@ -81,6 +89,9 @@ depends=(
   iio-sensor-proxy
   xdg-desktop-portal
   xdg-desktop-portal-wlr
+  feedbackd
+  alsa-utils
+  libpipewire
   pipewire
   pipewire-pulse
   wireplumber
@@ -111,7 +122,7 @@ makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-lib
 # Upstream Omarchy's package has the same tree (/usr/share/omarchy).
 conflicts=(omarchy)
 install=omarchy-a.install
-_commit=04384bb9baecd80d67df0c722d3ff19f2d389bc4
+_commit=99436263a081c7bcd2ffebfe6e7b8d1557a5b60d
 _omarchy=e6aec9716dbb8748e0d4e66ff927cb7b04a2e17a
 source=("omarchy-a-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz"
         "wvkbd-0.20.tar.gz::https://git.sr.ht/~proycon/wvkbd/archive/v0.20.tar.gz"
@@ -119,7 +130,7 @@ source=("omarchy-a-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz"
         "https://files.pythonhosted.org/packages/d2/fc/c0a3f4c4eaa5a22fbef91713474666e13d0ea2a69c84532579490a9f2cc8/dbus_next-0.2.3-py3-none-any.whl"
         "omarchy-${_omarchy}.tar.gz::https://github.com/omacom/omarchy/archive/${_omarchy}.tar.gz")
 # The first is omarchy-a's release (tools/pkgrepo bump writes it).
-sha256sums=('7089e7736abdd6dc7ff5f4b50aa64cb367b91b6d1c246164bb1655402c77c0c2'
+sha256sums=('10da9965e3034b617d35b587ae1cedac5954a71e01514165d40896a266a9de61'
             '330e7d41e2ccf3f984af701c0d055d919cff66710dfe05ce9d77e4ae6e1adc16'
             'da91786d828b6a6e29b884bc510473939eda052658ebef87d7bdeafa6a8746f9'
             '58948f9aff9db08316734c0be2a120f6dc502124d9642f55e90ac82ffb16a18b'

@@ -11,8 +11,8 @@
 # ../source.json).
 
 pkgname=omactivity-dev
-_commit=ee1093f4e5a8d2a650508a534d904f3d855ff0b6
-pkgver=0.1.1.9.gee1093f4e5a
+_commit=c7cdd2172e739245413a6eedac4b0daca286b656
+pkgver=0.1.1.11.gc7cdd2172e7
 pkgrel=1
 pkgdesc="Touch-first task manager for Omarchy"
 arch=('aarch64' 'armv7h')
@@ -23,7 +23,7 @@ checkdepends=('ttf-dejavu')
 optdepends=('sudo: quit and reprioritize processes of root and other users')
 backup=('etc/omactivity/protected.conf')
 source=("omactivity-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('97c23e422b4cda81a2c522618135d76babd28abede688d05426e42e8a09aff5f')
+sha256sums=('fceb5fd7a04c2741ce49974419ca1c534014b0b356e50c5140421549c144bcff')
 
 build() {
     mkdir -p build

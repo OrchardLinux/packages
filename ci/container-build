@@ -9,11 +9,30 @@
 #   /ccache  the compiler cache, when the package uses one
 #   /local   packages built before this one outside CI (ci/build-package
 #            LOCAL_REPO), taken ahead of the published [orchard]
-#   /native  the host's 64-bit clang and lld (ci/build-package NATIVE_CLANG)
+#   /native  the host's own clang and lld (ci/build-package NATIVE_CLANG)
+#   /source  a source tree to build in place of the recipe's (ci/build-package
+#            ORCHARD_PACKAGE_SOURCE; local builds of a package that keeps its build),
+#            without its .orchard-out/, where the kept build of it then is
+#            (ORCHARD_KEPT_IN_HOST: /build/PACKAGE and /ccache are host directories)
+#
+# Local builds of a package that keeps its build (tools/pkgrepo traits) run
+# this twice, as ci/build-package says: ORCHARD_STAGE=prepare sets the
+# container up to the installed dependencies (ci/build-package keeps that as
+# its builder image), ORCHARD_STAGE=build then builds in that image, in a
+# /build/PACKAGE that stays from one build to the next. Unset: both, at once.
 set -euo pipefail
 package=$1
 version=$2
+stage=${ORCHARD_STAGE:-all}
 : "${ORCHARD_ARCH:?}" "${ORCHARD_SERVER_BASE:?}"
+source=/repo/packages/$package
+build=/build/$package
+as_builder=(runuser -u builder -- env HOME=/home/builder PKGDEST=/out PACKAGER="${PACKAGER:-OrchardLinux packages (CI)}"
+  CCACHE_DIR=/ccache CCACHE_BASEDIR=/build CCACHE_NOHASHDIR=1 CCACHE_MAXSIZE=2G
+  # Precompiled headers (WebKit's) are cacheable only this way; else most of its calls are not.
+  "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime")
+
+if [[ $stage != build ]]; then
 bash /repo/ci/prepare-pacman
 bash /repo/ci/tablet-repos /etc/pacman.conf "$ORCHARD_ARCH" "$ORCHARD_SERVER_BASE" --trust
 shopt -s nullglob
@@ -29,6 +48,8 @@ fi
 pacman -Sy
 tools=(base-devel git)
 [[ ! -d /ccache ]] || tools+=(ccache)
+# A source tree is copied into the kept build with rsync.
+[[ $stage == all ]] || tools+=(rsync)
 pacman-download -S --noconfirm --needed "${tools[@]}"
 pacman -S --noconfirm --needed "${tools[@]}"
 
@@ -36,18 +57,7 @@ pacman -S --noconfirm --needed "${tools[@]}"
 sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
 locale-gen >/dev/null
 
-# One flat directory, as makepkg wants it: the recipe, the patches, the tests
-# its check() runs, and the files a package keeps beside them.
-source=/repo/packages/$package
-build=/build/$package
-mkdir -p "$build"
-find "$source" -maxdepth 1 -type f ! -name source.json -exec cp -t "$build" {} +
-[[ ! -d $source/patches ]] || cp "$source"/patches/* "$build/"
-[[ ! -d $source/tests ]] || cp "$source"/tests/* "$build/"
-cp "$source"/arch/* "$build/"
 useradd --create-home builder
-chown -R builder: "$build" /out
-[[ ! -d /ccache ]] || chown -R builder: /ccache
 
 sed -i "s/^#\?MAKEFLAGS=.*/MAKEFLAGS=\"-j$(nproc)\"/; s/^PKGEXT=.*/PKGEXT='.pkg.tar.zst'/" /etc/makepkg.conf
 [[ ! -d /ccache ]] || sed -i '/^BUILDENV=/s/!ccache/ccache/' /etc/makepkg.conf
@@ -59,15 +69,23 @@ sed -i "s/^#\?MAKEFLAGS=.*/MAKEFLAGS=\"-j$(nproc)\"/; s/^PKGEXT=.*/PKGEXT='.pkg.
 # compile for this container's architecture with its headers and libraries.
 # The 64-bit kernel runs them directly, also under qemu-arm, where a 32-bit
 # compiler would take WebKit past GitHub's six hours.
+# They are copied into /opt/orchard-native, where they find their loader and
+# libraries (ci/container-native-clang), so that a kept builder image has them.
 if [[ -d /native ]]; then
-  cp /native/usr/lib/ld-linux-aarch64.so.1 /usr/lib/
+  native=/opt/orchard-native
+  mkdir -p "$native"
+  cp -a /native/usr "$native/"
+  # The host's bash runs the wrappers: no emulated shell starts for each compiler call.
   for tool in clang clang++; do
-    printf '#!/bin/sh\nLD_LIBRARY_PATH=/native/usr/lib exec /native/usr/bin/%s --target=%s "$@"\n' \
-      "$tool" "$(gcc -dumpmachine)" > "/usr/local/bin/$tool"
+    printf '#!%s/usr/bin/bash\nexec %s/usr/bin/%s --target=%s "$@"\n' \
+      "$native" "$native" "$tool" "$(gcc -dumpmachine)" > "/usr/local/bin/$tool"
     chmod 755 "/usr/local/bin/$tool"
     # ccache knows a compiler by its size and time: the program's time, not this run's.
-    touch -r "/native/usr/bin/$tool" "/usr/local/bin/$tool"
+    touch -r "$native/usr/bin/$tool" "/usr/local/bin/$tool"
   done
+  # makepkg in a local build runs on the host's bash (below); here is the only bash on its PATH.
+  mkdir -p "$native/shell"
+  ln -sf ../usr/bin/bash "$native/shell/bash"
   clang --version
   echo 'int main(void) { return 0; }' | clang -x c -fuse-ld=lld -o /tmp/native-clang-test -
   file /tmp/native-clang-test 2>/dev/null || true
@@ -76,30 +94,122 @@ fi
 
 # No separate -debug packages: the repository carries what tablets install.
 sed -i '/^OPTIONS=/{s/!debug/debug/; s/\bdebug\b/!debug/}' /etc/makepkg.conf
-as_builder=(runuser -u builder -- env HOME=/home/builder PKGDEST=/out PACKAGER="${PACKAGER:-OrchardLinux packages (CI)}"
-  CCACHE_DIR=/ccache CCACHE_BASEDIR=/build CCACHE_NOHASHDIR=1 CCACHE_MAXSIZE=2G
-  # Precompiled headers (WebKit's) are cacheable only this way; else most of its calls are not.
-  "CCACHE_SLOPPINESS=pch_defines,time_macros,include_file_mtime,include_file_ctime")
+# A local build with the host's compilers (ci/build-package NATIVE_CLANG on a
+# host that emulates this architecture): every recipe compiles and links with
+# them, not only those that ask for clang, since the container's own GCC would
+# run under emulation. -mthumb: Thumb-2, the code GCC makes by default here.
+# Clang counts a pointer that loses its const among incompatible pointer types,
+# which Mesa makes an error; GCC, which the recipes are written for, only warns.
+# On armv7h clang has neither -fno-plt nor -fstack-clash-protection; it calls
+# them unused, which fails every one of meson's checks: they go.
+if [[ -d /native && $stage != all ]]; then
+  flags=' -Wno-error=incompatible-pointer-types-discards-qualifiers'
+  [[ $ORCHARD_ARCH != armv7h ]] || flags+=' -mthumb'
+  cat >> /etc/makepkg.conf <<CONF
+
+# The host's own clang and lld (ci/container-build, a local build).
+export CC=clang CXX=clang++
+CONF
+  [[ $ORCHARD_ARCH != armv7h ]] || cat >> /etc/makepkg.conf <<'CONF'
+CFLAGS=${CFLAGS//-fno-plt/}; CFLAGS=${CFLAGS//-fstack-clash-protection/}
+CXXFLAGS=${CXXFLAGS//-fno-plt/}; CXXFLAGS=${CXXFLAGS//-fstack-clash-protection/}
+CONF
+  cat >> /etc/makepkg.conf <<CONF
+CFLAGS+="$flags"
+CXXFLAGS+="$flags"
+LDFLAGS+=" -fuse-ld=lld"
+CONF
+fi
+# A local build's package is compressed fast: it goes into one image, not to tablets.
+[[ $stage == all ]] || echo "COMPRESSZST=(zstd -c -T0 -1 -)" >> /etc/makepkg.conf
+fi  # prepare
+
+# One flat directory, as makepkg wants it: the recipe, the patches, the tests
+# its check() runs, and the files a package keeps beside them.
+mkdir -p "$build"
+find "$source" -maxdepth 1 -type f ! -name source.json -exec cp -t "$build" {} +
+[[ ! -d $source/patches ]] || cp "$source"/patches/* "$build/"
+[[ ! -d $source/tests ]] || cp "$source"/tests/* "$build/"
+cp "$source"/arch/* "$build/"
+# A kept build is the builder's already; only what was copied just now is root's.
+chown builder: /out
+if [[ -n ${ORCHARD_KEPT_IN_HOST:-} ]]; then
+  # The kept build and compiler cache are the host's directories (a build from a
+  # source tree keeps them in it). Where the builder can write them already (Podman's
+  # VM on a Mac, rootless Podman's mapping of root), nothing changes hands; else they
+  # are the builder's for this build and go back to their owner after it, so that
+  # the person who owns the tree can still delete them.
+  restore=()
+  for dir in "$build" /ccache; do
+    runuser -u builder -- test -w "$dir" && continue
+    restore+=("$(stat -c %u:%g "$dir")" "$dir")
+    chown -R builder: "$dir"
+  done
+  if (( ${#restore[@]} )); then
+    trap 'for ((i = 0; i < ${#restore[@]}; i += 2)); do chown -R "${restore[i]}" "${restore[i+1]}"; done' EXIT
+  fi
+  chown builder: "$build"/* 2>/dev/null || true
+else
+  if [[ $(stat -c %U "$build") != builder ]]; then chown -R builder: "$build"; else chown builder: "$build"/*; fi
+  [[ ! -d /ccache || $(stat -c %U /ccache) == builder ]] || chown -R builder: /ccache
+fi
 cd "$build"
 test "$("${as_builder[@]}" bash -c 'source /etc/makepkg.conf; echo "$CARCH"')" = "$ORCHARD_ARCH"
 
 # What the recipe needs to build and to run, its own architecture's lists included
-# (depends_aarch64 and the like).
-mapfile -t needs < <("${as_builder[@]}" makepkg --printsrcinfo |
-  sed -n "s/^\t\(make\|check\)\?depends\(_$ORCHARD_ARCH\)\? = //p" | sort -u)
-if (( ${#needs[@]} )); then
-  pacman-download -S --noconfirm --needed --asdeps "${needs[@]}"
-  pacman -S --noconfirm --needed --asdeps "${needs[@]}"
+# (depends_aarch64 and the like). A builder image has them: ci/build-package makes
+# it again when the recipe asks for other packages.
+if [[ $stage != build ]]; then
+  mapfile -t needs < <("${as_builder[@]}" makepkg --printsrcinfo |
+    sed -n "s/^\t\(make\|check\)\?depends\(_$ORCHARD_ARCH\)\? = //p" | sort -u)
+  if (( ${#needs[@]} )); then
+    pacman-download -S --noconfirm --needed --asdeps "${needs[@]}"
+    pacman -S --noconfirm --needed --asdeps "${needs[@]}"
+  fi
 fi
+[[ $stage != prepare ]] || exit 0
+echo "container-build: building after ${SECONDS}s"
 
 [[ ! -d /ccache ]] || "${as_builder[@]}" ccache --zero-stats >/dev/null
 started=$(date +%s)
-"${as_builder[@]}" makepkg --noconfirm
-if [[ -d /ccache ]]; then
+if [[ $stage == all ]]; then
+  "${as_builder[@]}" makepkg --noconfirm
+else
+  # The kept build: the sources are extracted again only when the recipe
+  # changed (its files' checksum), and a recipe's build() configures its
+  # build directory only when its options changed, so ninja compiles only what
+  # changed. Files keep their times: the archive's, or with /source the tree's.
+  recipe=$(cd "$source" && find . -type f ! -name source.json ! -path './alpine/*' -print0 | sort -z |
+    xargs -0 sha256sum | sha256sum | cut -c1-64)
+  # makepkg on the host's bash where the host's compilers are here: under
+  # emulation bash takes tens of seconds just to start makepkg, twice (fakeroot).
+  makepkg=(makepkg)
+  if [[ -x /opt/orchard-native/shell/bash ]]; then
+    makepkg=(env "PATH=/opt/orchard-native/shell:$PATH" /opt/orchard-native/shell/bash /usr/bin/makepkg)
+  fi
+  if [[ ! -d src || $(cat .orchard-recipe 2>/dev/null) != "$recipe" ]]; then
+    rm -f .orchard-recipe
+    "${as_builder[@]}" "${makepkg[@]}" --noconfirm --nobuild
+    echo "$recipe" > .orchard-recipe
+  fi
+  if [[ -d /source ]]; then
+    # In place of the recipe's tree: the one directory makepkg extracted.
+    mapfile -t trees < <(find src -mindepth 1 -maxdepth 1 -type d ! -name 'build*')
+    (( ${#trees[@]} == 1 )) || { echo "container-build: ORCHARD_PACKAGE_SOURCE needs a recipe with one source tree (src has: ${trees[*]})" >&2; exit 1; }
+    "${as_builder[@]}" rsync -a --omit-dir-times --delete --exclude=.git --exclude=/.orchard-out /source/ "${trees[0]}/"
+    echo "Built from ORCHARD_PACKAGE_SOURCE in place of ${trees[0]#src/}"
+  fi
+  "${as_builder[@]}" "${makepkg[@]}" --noconfirm --noextract
+  echo "container-build: built after ${SECONDS}s"
+fi
+if [[ -d /ccache && $stage == all ]]; then
   # Keep only what this build used, so the saved cache stays one build large.
   "${as_builder[@]}" ccache --evict-older-than "$(( $(date +%s) - started + 60 ))s" >/dev/null
   # Verbose: also why calls could not be cached.
   "${as_builder[@]}" ccache --show-stats --verbose
+elif [[ -d /ccache ]]; then
+  # A local cache stays whole (CCACHE_MAXSIZE): a kept build compiles little, and the rest is still wanted.
+  "${as_builder[@]}" ccache --show-stats
 fi
 
 # Exactly the planned package, for this architecture.
