@@ -2,7 +2,7 @@
 # bottom-edge swipe, session transitions (and the boot splash held until the
 # shell has drawn), the overview, facts for the
 # on-screen keyboard, idle output buffers released during direct scan-out
-# and once the output is idle, when configured), in the place of
+# and once the output is idle, and a black fullscreen backdrop), in the place of
 # Arch's labwc. The name is Arch's and [orchard] is listed first, so
 # `pacman -S labwc` and `pacman -Syu` take this one; the epoch puts it above
 # whatever Arch build a tablet already has.
@@ -100,11 +100,11 @@ sha256sums=('022676dbcbf6b6206b97d7bac8a339c8a0203e3e99693107c15b5a6183e4b0ea'
             '6d52a4c3a13f8441d756c034bb15d9a5d35c83906089bf499915180d14dd0aa0'
             'e7c55db3cbf7116aa9fd9af1481e79cc5027e6004c1b454aed2ac4cc4a0afb58'
             '275b42f43ba884e9a00a76ef7f4c01ac86a3349baf2c79f9c2b0563fb95debf7'
-            '9703e104d860a5b4c4de01825a987486c214d0d72b6ecd2119fa153e5ea5ffc3'
+            'c44b8547ee4241424d94538b48488bb1d6eb46b527b6487a5be2e4a817e6c837'
             '3528046aae8bc3a4b361bf26f1936996f5212fe3083069f41be2f0e20d6364a7'
             '1e44075ca9a58fb8e7328c394846c514c2224e90761294a76535dcd1f6732951'
             'b8d4cb1d4b4e01f25afe7dcd67c901af81e21223b4b53e6391e893688c0d438d'
-            'ccb38b01240e997c58fd8cd6fd4502648012ddb6ca9b547492d4f444131f6871')
+            'e31d88edac87a30d93d890bb4908c8a9351c310aaa6393a9e11881a7234df92a')
 
 prepare() {
   local patch

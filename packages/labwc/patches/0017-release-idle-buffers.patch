@@ -20,7 +20,7 @@ nothing, or one that shows a client's buffer directly, does not: a client
 that asks for frames more than once a second would otherwise keep the
 idle buffers for as long as it runs.
 
-Each release is logged at the level labwc prints by default, and so is
+Each release is logged at info level (labwc -V), and so is
 the first time an output's timer fires, with the number of buffers and
 how many are in use.
 
@@ -98,7 +98,7 @@ index 9aa74e1..9fc8f74 100644
  	uint32_t scanout_frames;
 +	/* Fires when the output has drawn nothing for a while (releaseIdleBuffers) */
 +	struct wl_event_source *idle_release_timer;
-+	/* The timer has fired once: its first reading is logged for all to see */
++	/* The timer has fired once: its first reading is logged at info level */
 +	bool idle_release_seen;
  };
  
@@ -135,10 +135,10 @@ index 92e4af1..0f08064 100644
 +/*
 + * Drop the swapchain buffers nobody holds, keeping @spare of them.
 + *
-+ * Labwc prints only errors unless it was started with -V. A release is rare
-+ * (after a rotation or a burst that needed more buffers), and whether it
-+ * happened is what a memory reading needs to know, so it is said at that
-+ * level. So is @announce: the first time an output gets here.
++ * A release is rare (after a rotation or a burst that needed more buffers),
++ * and whether it happened is what a memory reading needs to know, so it is
++ * logged at info level, which labwc prints when started with -V. So is
++ * @announce: the first time an output gets here. The rest is debug.
 + */
  static void
 -output_release_idle_buffers(struct output *output)
@@ -178,7 +178,7 @@ index 92e4af1..0f08064 100644
 -		wlr_log(WLR_INFO, "released %d idle buffers of output %s "
 -			"during direct scanout", released, output->wlr_output->name);
 -	}
-+	wlr_log(released || announce ? WLR_ERROR : WLR_INFO,
++	wlr_log(released || announce ? WLR_INFO : WLR_DEBUG,
 +		"output %s %s: released %d of %d buffers (%d in use, %s)",
 +		output->wlr_output->name, when, released, buffers, held,
 +		output->scene_output->WLR_PRIVATE.prev_scanout

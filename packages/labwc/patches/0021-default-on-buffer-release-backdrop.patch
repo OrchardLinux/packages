@@ -21,6 +21,21 @@ Assisted-by: LLM
 ---
 --- a/docs/labwc-config.5.scd
 +++ b/docs/labwc-config.5.scd
+@@ -180,11 +180,11 @@
+   <xwaylandPersistence>no</xwaylandPersistence>
+   <primarySelection>yes</primarySelection>
+   <hideCursorUntilPointerInput>no</hideCursorUntilPointerInput>
+-  <releaseBuffersOnScanout>no</releaseBuffersOnScanout>
+-  <releaseIdleBuffers>no</releaseIdleBuffers>
++  <releaseBuffersOnScanout>yes</releaseBuffersOnScanout>
++  <releaseIdleBuffers>yes</releaseIdleBuffers>
+   <maximizedScanout>no</maximizedScanout>
+   <latchReadyBuffers>no</latchReadyBuffers>
+-  <fullscreenBackdrop>no</fullscreenBackdrop>
++  <fullscreenBackdrop>yes</fullscreenBackdrop>
+   <promptCommand>[see details below]</promptCommand>
+   <errorCommand>[see details below]</errorCommand>
+ </core>
 @@ -288,7 +288,7 @@ this is for compatibility with Openbox.
  	directly scanned out frames the buffers the display no longer holds are
  	released; they are allocated again when the output composites next,
@@ -39,14 +54,14 @@ Assisted-by: LLM
  
  *<core><maximizedScanout>* [yes|no]
  	Allow a borderless maximized window (maximized on both axes with no
-@@ -329,7 +329,8 @@ this is for compatibility with Openbox.
+@@ -329,7 +329,7 @@ this is for compatibility with Openbox.
  	exposing desktop wallpaper behind them in wlroots' scene graph, while
  	still being elided from the render list by wlroots' black-rect rule.
  	May also be toggled via the *LABWC_FULLSCREEN_BACKDROP* environment
 -	variable, or reloaded live via SIGHUP / `labwc --reconfigure`.
-+	variable, or reloaded live via SIGHUP / `labwc --reconfigure`. Default
-+	is yes.
- 	Default is no.
+-	Default is no.
++	variable, or reloaded live via SIGHUP / `labwc --reconfigure`.
++	Default is yes.
  
  *<core><promptCommand>*
 --- a/docs/rc.xml.all

@@ -12,6 +12,16 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+## 2026-12-12
+
+### labwc 1:0.20.2-25
+
+- The compositor gives its screen buffers back when the screen is idle or a
+  fullscreen app draws directly, up to about 25-50 MB less memory on a large
+  iPad (each buffer is 12.6 MB at 1536x2048). It draws black behind
+  fullscreen windows, so the wallpaper no longer shows through a fullscreen
+  Firefox (Berkay Kösebay).
+
 ## 2026-12-11
 
 ### omarchy-a 0.5.0-3, omarchy-a-dev
