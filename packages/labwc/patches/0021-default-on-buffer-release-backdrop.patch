@@ -54,7 +54,7 @@ Assisted-by: LLM
  
  *<core><maximizedScanout>* [yes|no]
  	Allow a borderless maximized window (maximized on both axes with no
-@@ -329,7 +329,7 @@ this is for compatibility with Openbox.
+@@ -329,8 +329,8 @@ this is for compatibility with Openbox.
  	exposing desktop wallpaper behind them in wlroots' scene graph, while
  	still being elided from the render list by wlroots' black-rect rule.
  	May also be toggled via the *LABWC_FULLSCREEN_BACKDROP* environment
@@ -64,6 +64,7 @@ Assisted-by: LLM
 +	Default is yes.
  
  *<core><promptCommand>*
+ 	Set command to be invoked for an action prompt (*<action><prompt>*)
 --- a/docs/rc.xml.all
 +++ b/docs/rc.xml.all
 @@ -18,11 +18,11 @@
