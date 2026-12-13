@@ -1,0 +1,10 @@
+{
+  "twin": "mesa",
+  "repository": "OrchardLinux/mesa",
+  "branch": "main",
+  "version": "27.0.0.15",
+  "revision": 233646,
+  "commit": "14d703f103b046b6480dfb66cc5bf420fb2738e4",
+  "url": "https://github.com/OrchardLinux/mesa/archive/14d703f103b046b6480dfb66cc5bf420fb2738e4.tar.gz",
+  "sha256": "16c875eb157bc912e769dbaff727ec5e45e2d3e4cef8ce55ca5d9483ad764348"
+}

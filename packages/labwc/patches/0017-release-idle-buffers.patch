@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 14:00:00 +0100
+Subject: [PATCH] Release idle output buffers when configured
+
+An output's swapchain keeps every buffer it ever needed at once, up to
+four full-screen ones, and never frees them. Steady drawing needs two:
+the buffer on screen and the one being drawn, as the next frame is drawn
+once the last flip is done. More are needed only for a moment, e.g. while
+a rotation's crossfade shows the frozen last frame, which then holds four.
+On devices whose GPU shares RAM with the CPU the rest stays pinned.
+
+Add the opt-in core releaseIdleBuffers setting, defaulting to no. Once
+an output has drawn no frame for a second, keep the buffer on screen and
+one spare and drop the others. A frame that needs more allocates them
+again.
+
+Only a frame labwc drew restarts that second. A frame event that commits
+nothing, or one that shows a client's buffer directly, does not: a client
+that asks for frames more than once a second would otherwise keep the
+idle buffers for as long as it runs.
+
+Each release is logged at info level (labwc -V), and so is
+the first time an output's timer fires, with the number of buffers and
+how many are in use.
+
+Assisted-by: LLM
+---
+ docs/labwc-config.5.scd |  12 ++++++
+ docs/rc.xml.all         |   1 +
+ include/config/rcxml.h  |   1 +
+ include/output.h        |   4 ++
+ src/config/rcxml.c      |   3 ++
+ src/output.c            | 102 +++++++++++++++++++++++++++++++++++++++++-------
+ 6 files changed, 108 insertions(+), 15 deletions(-)
+
+diff --git a/docs/labwc-config.5.scd b/docs/labwc-config.5.scd
+index 615d2d9..8d55b2c 100644
+--- a/docs/labwc-config.5.scd
++++ b/docs/labwc-config.5.scd
+@@ -181,6 +181,7 @@ this is for compatibility with Openbox.
+   <primarySelection>yes</primarySelection>
+   <hideCursorUntilPointerInput>no</hideCursorUntilPointerInput>
+   <releaseBuffersOnScanout>no</releaseBuffersOnScanout>
++  <releaseIdleBuffers>no</releaseIdleBuffers>
+   <promptCommand>[see details below]</promptCommand>
+   <errorCommand>[see details below]</errorCommand>
+ </core>
+@@ -286,6 +287,17 @@ this is for compatibility with Openbox.
+ 	which costs one slower frame. This lowers memory use on devices that
+ 	share RAM with the GPU. Default is no.
+ 
++*<core><releaseIdleBuffers>* [yes|no]
++	Free all but one of an output's spare render buffers once the output
++	has drawn no frame for a second. Steady drawing needs only the buffer
++	on screen and one to draw into, but the output keeps every buffer it
++	ever needed at once, up to four full-screen ones (a rotation's
++	crossfade holds one more while it lasts). A frame that needs more
++	allocates them again. A frame that shows a client's buffer directly
++	is not drawn by labwc and does not count. Each release is logged.
++	This lowers memory use on devices that share RAM with the GPU.
++	Default is no.
++
+ *<core><promptCommand>*
+ 	Set command to be invoked for an action prompt (*<action><prompt>*)
+ 
+diff --git a/docs/rc.xml.all b/docs/rc.xml.all
+index b1bf7c1..5103964 100644
+--- a/docs/rc.xml.all
++++ b/docs/rc.xml.all
+@@ -19,6 +19,7 @@
+     <primarySelection>yes</primarySelection>
+     <hideCursorUntilPointerInput>no</hideCursorUntilPointerInput>
+     <releaseBuffersOnScanout>no</releaseBuffersOnScanout>
++    <releaseIdleBuffers>no</releaseIdleBuffers>
+     <!--
+       # See labwc-config(5) for details
+       <promptCommand></promptCommand>
+diff --git a/include/config/rcxml.h b/include/config/rcxml.h
+index 1736091..3f0a036 100644
+--- a/include/config/rcxml.h
++++ b/include/config/rcxml.h
+@@ -88,6 +88,7 @@ struct rcxml {
+ 	bool primary_selection;
+ 	bool hide_cursor_until_pointer_input;
+ 	bool release_buffers_on_scanout;
++	bool release_idle_buffers;
+ 	bool startup_fade;
+ 	char *handover_dir;
+ 	bool startup_signal;
+diff --git a/include/output.h b/include/output.h
+index 9aa74e1..9fc8f74 100644
+--- a/include/output.h
++++ b/include/output.h
+@@ -55,6 +55,10 @@ struct output {
+ 
+ 	/* Consecutive frames scanned out directly (releaseBuffersOnScanout) */
+ 	uint32_t scanout_frames;
++	/* Fires when the output has drawn nothing for a while (releaseIdleBuffers) */
++	struct wl_event_source *idle_release_timer;
++	/* The timer has fired once: its first reading is logged at info level */
++	bool idle_release_seen;
+ };
+ 
+ #undef LAB_NR_LAYERS
+diff --git a/src/config/rcxml.c b/src/config/rcxml.c
+index cc5c50f..55a668a 100644
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1179,6 +1179,8 @@ entry(xmlNode *node, char *nodename, char *content)
+ 		set_bool(content, &rc.hide_cursor_until_pointer_input);
+ 	} else if (!strcasecmp(nodename, "releaseBuffersOnScanout.core")) {
+ 		set_bool(content, &rc.release_buffers_on_scanout);
++	} else if (!strcasecmp(nodename, "releaseIdleBuffers.core")) {
++		set_bool(content, &rc.release_idle_buffers);
+ 	} else if (!strcasecmp(nodename, "live.overview")) {
+ 		rc.overview_live = !strcasecmp(content, "auto")
+ 			? LAB_STATE_UNSPECIFIED : parse_tristate(content);
+@@ -1574,6 +1576,7 @@ rcxml_init(void)
+ 	rc.primary_selection = true;
+ 	rc.hide_cursor_until_pointer_input = false;
+ 	rc.release_buffers_on_scanout = false;
++	rc.release_idle_buffers = false;
+ 	rc.overview_live = LAB_STATE_UNSPECIFIED;
+ 	rc.overview_swipe = false;
+ 
+diff --git a/src/output.c b/src/output.c
+index 92e4af1..0f08064 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -944,26 +944,43 @@ startup_tick(struct output *output)
+  */
+ #define SCANOUT_RELEASE_FRAMES 30
+ 
++/*
++ * Drop the swapchain buffers nobody holds, keeping @spare of them.
++ *
++ * A release is rare (after a rotation or a burst that needed more buffers),
++ * and whether it happened is what a memory reading needs to know, so it is
++ * logged at info level, which labwc prints when started with -V. So is
++ * @announce: the first time an output gets here. The rest is debug.
++ */
+ static void
+-output_release_idle_buffers(struct output *output)
++output_release_idle_buffers(struct output *output, int spare, const char *when,
++		bool announce)
+ {
+ 	struct wlr_swapchain *swapchain = output->wlr_output->swapchain;
+-	if (!swapchain) {
+-		return;
+-	}
+-	int released = 0;
+-	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
++	int buffers = 0, held = 0, released = 0;
++	for (size_t i = 0; swapchain && i < WLR_SWAPCHAIN_CAP; i++) {
+ 		struct wlr_swapchain_slot *slot = &swapchain->slots[i];
+-		if (slot->buffer && !slot->acquired) {
+-			wlr_buffer_drop(slot->buffer);
+-			slot->buffer = NULL;
+-			released++;
++		if (!slot->buffer) {
++			continue;
+ 		}
++		buffers++;
++		if (slot->acquired) {
++			held++;
++			continue;
++		}
++		if (spare > 0) {
++			spare--;
++			continue;
++		}
++		wlr_buffer_drop(slot->buffer);
++		slot->buffer = NULL;
++		released++;
+ 	}
+-	if (released) {
+-		wlr_log(WLR_INFO, "released %d idle buffers of output %s "
+-			"during direct scanout", released, output->wlr_output->name);
+-	}
++	wlr_log(released || announce ? WLR_INFO : WLR_DEBUG,
++		"output %s %s: released %d of %d buffers (%d in use, %s)",
++		output->wlr_output->name, when, released, buffers, held,
++		output->scene_output->WLR_PRIVATE.prev_scanout
++			? "direct scanout" : "composited");
+ }
+ 
+ static void
+@@ -976,8 +993,54 @@ output_track_scanout(struct output *output)
+ 	}
+ 	if (output->scanout_frames < SCANOUT_RELEASE_FRAMES
+ 			&& ++output->scanout_frames == SCANOUT_RELEASE_FRAMES) {
+-		output_release_idle_buffers(output);
++		output_release_idle_buffers(output, 0, "during direct scanout", false);
++	}
++}
++
++/*
++ * Drawing steadily takes two buffers: the one on screen and the one being
++ * drawn, as the next frame is drawn once the last flip is done. The
++ * swapchain keeps every buffer it ever needed at once, though: a rotation's
++ * crossfade shows the frozen last frame (one buffer) while the output keeps
++ * drawing and flipping, which takes all four, and they are never freed.
++ * Once the output has drawn nothing for IDLE_RELEASE_MS, keep the buffer on
++ * screen and one spare and drop the rest; a frame that needs more allocates
++ * them again.
++ *
++ * Only a frame labwc drew counts: one that took a swapchain buffer. A frame
++ * event that commits nothing, or one that shows a client's buffer directly,
++ * leaves the timer running. Otherwise a client that asks for frames more
++ * than once a second (a lock screen's clock, a video scanned out directly)
++ * would keep the idle buffers for as long as it runs.
++ */
++#define IDLE_RELEASE_MS 1000
++
++static int
++handle_idle_release_timer(void *data)
++{
++	struct output *output = data;
++	if (rc.release_idle_buffers && output_is_usable(output)) {
++		output_release_idle_buffers(output, 1, "while idle",
++			!output->idle_release_seen);
++		output->idle_release_seen = true;
+ 	}
++	return 0;
++}
++
++static void
++output_arm_idle_release(struct output *output)
++{
++	if (!rc.release_idle_buffers) {
++		return;
++	}
++	if (!output->idle_release_timer) {
++		output->idle_release_timer = wl_event_loop_add_timer(
++			server.wl_event_loop, handle_idle_release_timer, output);
++		if (!output->idle_release_timer) {
++			return;
++		}
++	}
++	wl_event_source_timer_update(output->idle_release_timer, IDLE_RELEASE_MS);
+ }
+ 
+ static void
+@@ -1019,8 +1082,13 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 		return;
+ 	}
+ 
++	uint32_t commit_seq = output->wlr_output->commit_seq;
+ 	lab_wlr_scene_output_commit(scene_output, pending);
+ 	output_track_scanout(output);
++	if (output->wlr_output->commit_seq != commit_seq
++			&& !scene_output->WLR_PRIVATE.prev_scanout) {
++		output_arm_idle_release(output);
++	}
+ 
+ 	struct timespec now = { 0 };
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+@@ -1058,6 +1126,10 @@ handle_output_destroy(struct wl_listener *listener, void *data)
+ 	wl_list_remove(&output->destroy.link);
+ 	wl_list_remove(&output->request_state.link);
+ 	wl_list_remove(&output->rotation_commit.link);
++	if (output->idle_release_timer) {
++		wl_event_source_remove(output->idle_release_timer);
++		output->idle_release_timer = NULL;
++	}
+ 	rotation_clear(output);
+ 	if (output->rotation_last_frame) {
+ 		wlr_buffer_unlock(output->rotation_last_frame);

@@ -1,0 +1,184 @@
+From f81ddab1a61d08d9a589ce76f1bbbbdf10f86ab0 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Berkay=20K=C3=B6sebay?= <brkosebay@users.noreply.github.com>
+Date: Mon, 16 Nov 2026 20:12:39 +0100
+Subject: [PATCH] Release idle output buffers during direct scanout when
+ configured
+
+While a client buffer is scanned out directly, the output's swapchain
+buffers are idle, but a swapchain keeps every buffer it has allocated, up
+to four full-screen ones. On devices whose GPU shares RAM with the CPU
+that memory stays pinned for as long as a fullscreen game or video runs.
+
+Add the opt-in core releaseBuffersOnScanout setting, defaulting to no.
+After 30 consecutive directly scanned out frames, drop the swapchain
+buffers the display no longer holds. The swapchain allocates them again
+when the output composites next.
+
+Assisted-by: LLM
+---
+ docs/labwc-config.5.scd |  9 ++++++++
+ docs/rc.xml.all         |  1 +
+ include/config/rcxml.h  |  1 +
+ include/output.h        |  3 +++
+ src/config/rcxml.c      |  3 +++
+ src/output.c            | 47 +++++++++++++++++++++++++++++++++++++++++
+ 6 files changed, 64 insertions(+)
+
+diff --git a/docs/labwc-config.5.scd b/docs/labwc-config.5.scd
+index 3aa3920..615d2d9 100644
+--- a/docs/labwc-config.5.scd
++++ b/docs/labwc-config.5.scd
+@@ -180,6 +180,7 @@ this is for compatibility with Openbox.
+   <xwaylandPersistence>no</xwaylandPersistence>
+   <primarySelection>yes</primarySelection>
+   <hideCursorUntilPointerInput>no</hideCursorUntilPointerInput>
++  <releaseBuffersOnScanout>no</releaseBuffersOnScanout>
+   <promptCommand>[see details below]</promptCommand>
+   <errorCommand>[see details below]</errorCommand>
+ </core>
+@@ -277,6 +278,14 @@ this is for compatibility with Openbox.
+ 	removed. Pointer-capable devices include mice, touchpads and tablets.
+ 	Default is no.
+ 
++*<core><releaseBuffersOnScanout>* [yes|no]
++	Free an output's idle render buffers while a client buffer is scanned
++	out directly, as with a fullscreen game or video. After 30 consecutive
++	directly scanned out frames the buffers the display no longer holds are
++	released; they are allocated again when the output composites next,
++	which costs one slower frame. This lowers memory use on devices that
++	share RAM with the GPU. Default is no.
++
+ *<core><promptCommand>*
+ 	Set command to be invoked for an action prompt (*<action><prompt>*)
+ 
+diff --git a/docs/rc.xml.all b/docs/rc.xml.all
+index ea42258..b1bf7c1 100644
+--- a/docs/rc.xml.all
++++ b/docs/rc.xml.all
+@@ -18,6 +18,7 @@
+     <xwaylandPersistence>no</xwaylandPersistence>
+     <primarySelection>yes</primarySelection>
+     <hideCursorUntilPointerInput>no</hideCursorUntilPointerInput>
++    <releaseBuffersOnScanout>no</releaseBuffersOnScanout>
+     <!--
+       # See labwc-config(5) for details
+       <promptCommand></promptCommand>
+diff --git a/include/config/rcxml.h b/include/config/rcxml.h
+index de1c707..1736091 100644
+--- a/include/config/rcxml.h
++++ b/include/config/rcxml.h
+@@ -87,6 +87,7 @@ struct rcxml {
+ 	bool xwayland_persistence;
+ 	bool primary_selection;
+ 	bool hide_cursor_until_pointer_input;
++	bool release_buffers_on_scanout;
+ 	bool startup_fade;
+ 	char *handover_dir;
+ 	bool startup_signal;
+diff --git a/include/output.h b/include/output.h
+index c303af1..9aa74e1 100644
+--- a/include/output.h
++++ b/include/output.h
+@@ -52,6 +52,9 @@ struct output {
+ 	 * disconnected and connected again.
+ 	 */
+ 	uint64_t id_bit;
++
++	/* Consecutive frames scanned out directly (releaseBuffersOnScanout) */
++	uint32_t scanout_frames;
+ };
+ 
+ #undef LAB_NR_LAYERS
+diff --git a/src/config/rcxml.c b/src/config/rcxml.c
+index 8e2d761..cc5c50f 100644
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1177,6 +1177,8 @@ entry(xmlNode *node, char *nodename, char *content)
+ 		set_bool(content, &rc.primary_selection);
+ 	} else if (!strcasecmp(nodename, "hideCursorUntilPointerInput.core")) {
+ 		set_bool(content, &rc.hide_cursor_until_pointer_input);
++	} else if (!strcasecmp(nodename, "releaseBuffersOnScanout.core")) {
++		set_bool(content, &rc.release_buffers_on_scanout);
+ 	} else if (!strcasecmp(nodename, "live.overview")) {
+ 		rc.overview_live = !strcasecmp(content, "auto")
+ 			? LAB_STATE_UNSPECIFIED : parse_tristate(content);
+@@ -1571,6 +1573,7 @@ rcxml_init(void)
+ 	rc.xwayland_persistence = false;
+ 	rc.primary_selection = true;
+ 	rc.hide_cursor_until_pointer_input = false;
++	rc.release_buffers_on_scanout = false;
+ 	rc.overview_live = LAB_STATE_UNSPECIFIED;
+ 	rc.overview_swipe = false;
+ 
+diff --git a/src/output.c b/src/output.c
+index 379033f..92e4af1 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -19,6 +19,7 @@
+ #include <strings.h>
+ #include <wlr/backend/wayland.h>
+ #include <wlr/config.h>
++#include <wlr/render/swapchain.h>
+ #include <wlr/render/wlr_texture.h>
+ #include <wlr/types/wlr_cursor.h>
+ #include <wlr/types/wlr_buffer.h>
+@@ -934,6 +935,51 @@ startup_tick(struct output *output)
+ 	wlr_output_schedule_frame(output->wlr_output);
+ }
+ 
++/*
++ * While a client buffer is scanned out directly, the output's own render
++ * buffers sit idle: a swapchain keeps up to four full-screen buffers and
++ * never frees them. After SCANOUT_RELEASE_FRAMES such frames, drop the ones
++ * the display no longer holds. A slot that is still acquired stays; the
++ * swapchain allocates the dropped slots again when the output composites.
++ */
++#define SCANOUT_RELEASE_FRAMES 30
++
++static void
++output_release_idle_buffers(struct output *output)
++{
++	struct wlr_swapchain *swapchain = output->wlr_output->swapchain;
++	if (!swapchain) {
++		return;
++	}
++	int released = 0;
++	for (size_t i = 0; i < WLR_SWAPCHAIN_CAP; i++) {
++		struct wlr_swapchain_slot *slot = &swapchain->slots[i];
++		if (slot->buffer && !slot->acquired) {
++			wlr_buffer_drop(slot->buffer);
++			slot->buffer = NULL;
++			released++;
++		}
++	}
++	if (released) {
++		wlr_log(WLR_INFO, "released %d idle buffers of output %s "
++			"during direct scanout", released, output->wlr_output->name);
++	}
++}
++
++static void
++output_track_scanout(struct output *output)
++{
++	if (!rc.release_buffers_on_scanout
++			|| !output->scene_output->WLR_PRIVATE.prev_scanout) {
++		output->scanout_frames = 0;
++		return;
++	}
++	if (output->scanout_frames < SCANOUT_RELEASE_FRAMES
++			&& ++output->scanout_frames == SCANOUT_RELEASE_FRAMES) {
++		output_release_idle_buffers(output);
++	}
++}
++
+ static void
+ handle_output_frame(struct wl_listener *listener, void *data)
+ {
+@@ -974,6 +1020,7 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 	}
+ 
+ 	lab_wlr_scene_output_commit(scene_output, pending);
++	output_track_scanout(output);
+ 
+ 	struct timespec now = { 0 };
+ 	clock_gettime(CLOCK_MONOTONIC, &now);

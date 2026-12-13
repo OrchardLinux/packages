@@ -12,6 +12,49 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+## 2026-12-13
+
+### wlroots0.20 1:0.20.2-7
+
+- Windows no longer flash through to the wallpaper or the window below them
+  during animations (iPad 6).
+
+### mesa-dev 1:27.0.0.15.233644.g73b2de93959-1 (new)
+
+- Tablets on the edge channel get Mesa from its main branch within minutes
+  of a merge, like Omarchy A and the apps; stable keeps Mesa's releases.
+
+## 2026-12-12
+
+### qt6-declarative 6.12.1-2 (new in this repository)
+
+- Lists and pages in Qt apps (the shell, Settings, Omaweb's own views)
+  scroll like a tablet's: a flick has no speed limit, flicks in a row build
+  up speed, the ends stretch and spring back, and a finger that stops before
+  lifting doesn't flick. Touches that arrive more than half a second late
+  are dropped instead of replayed. It follows Arch Linux ARM's qt6-base
+  version.
+
+### wpewebkit 2.54.4-8
+
+- Pages in Omaweb flick like a tablet's, with the same feel as the Qt
+  apps.
+
+### labwc 1:0.20.2-25
+
+- The compositor gives its screen buffers back when the screen is idle or a
+  fullscreen app draws directly, up to about 25-50 MB less memory on a large
+  iPad (each buffer is 12.6 MB at 1536x2048). It draws black behind
+  fullscreen windows, so the wallpaper no longer shows through a fullscreen
+  Firefox (Berkay Kösebay).
+
+### omarchy-a 0.5.0-5, omarchy-a-dev
+
+- Takes the place of `power-profiles-daemon`: Omarchy A brings its own
+  power profiles service, which answers the same requests (Power saver,
+  Balanced, Performance) on Apple A-chips, where power-profiles-daemon
+  changes nothing. Installing Omarchy A removes power-profiles-daemon.
+
 ## 2026-12-11
 
 ### omarchy-a 0.5.0-3, omarchy-a-dev
