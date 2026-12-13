@@ -40,8 +40,9 @@ to `main` publishes every changed version at once, so when merging, rename
 ### ladybird 2026.12.13-5
 
 - WebGL games keep the screen updating while they draw: Ladybird no longer
-  stops its compositor until each WebGL frame is finished on the GPU
-  (OrchardLinux/ladybird#4).
+  stops its compositor until each WebGL frame is finished on the GPU, and a
+  page that draws faster than the GPU can no longer pile up frames that hold
+  the screen still for seconds (OrchardLinux/ladybird#4, #5).
 
 ### ladybird 2026.12.13-4
 
