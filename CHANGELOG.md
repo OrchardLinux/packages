@@ -23,6 +23,13 @@ to `main` publishes every changed version at once, so when merging, rename
   It needs a kernel that swaps out shared GPU buffers (the dev kernels
   since 2026-12-12); with an older one nothing changes (Chris Durham).
 
+### ladybird 2026.12.13-4
+
+- WebAssembly runs much faster on the tablets whose processors lack the newer
+  ARM atomic instructions (A9, A10): Ladybird's WebAssembly JIT now works on
+  them, where before every module ran in the slower interpreter
+  (OrchardLinux/ladybird#2).
+
 ### ladybird 2026.12.13-3
 
 - Web pages that use WebAssembly run on the iPad 6 and the other tablets
