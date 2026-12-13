@@ -13,7 +13,7 @@
 # (qtengine) reaches it.
 pkgname=ladybird-dev
 pkgver=2026.12.13.99410.g3dc7dfc011e
-pkgrel=1
+pkgrel=2
 pkgdesc='Truly independent web browser, with touch input and the desktop theme'
 arch=('aarch64')
 url='https://github.com/OrchardLinux/ladybird'
@@ -88,10 +88,14 @@ build() {
 
 package() {
   cd "ladybird-${_commit}"
-  local build=Build/release component
-  for component in ladybird_Runtime ladybird_Freedesktop ladybird_SystemIntegration; do
-    DESTDIR="${pkgdir}" cmake --install "${build}" --component "${component}"
-  done
+  local build=Build/release
+  # Ladybird itself under /opt/ladybird, where the command and the desktop
+  # integration that ladybird_SystemIntegration puts in /usr point; the build's
+  # own prefix is /usr/local. Ladybird's Linux packages leave out
+  # ladybird_Freedesktop: those files would be a second copy beside /usr's.
+  DESTDIR="${pkgdir}" cmake --install "${build}" --component ladybird_Runtime --prefix /opt/ladybird
+  DESTDIR="${pkgdir}" cmake --install "${build}" --component ladybird_SystemIntegration
+  [[ -x "${pkgdir}/opt/ladybird/bin/ladybird" && ! -e "${pkgdir}/usr/local" ]]
 
   # Ladybird's own shared libraries (the LGPL ones it builds) beside it, found
   # through the binaries' RPATH, whatever the install rules already took.
