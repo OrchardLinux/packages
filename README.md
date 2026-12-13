@@ -43,8 +43,9 @@ built for both.
 ### The edge repository
 
 `[orchard-edge]` holds only the **-dev twins**: our own apps built from their
-source's `main` instead of its releases, as upstream Omarchy's edge channel
-has `omarchy-dev`. Each follows its main within about 20 minutes.
+source's `main` (Ladybird: its `orchard` branch) instead of its releases, as
+upstream Omarchy's edge channel has `omarchy-dev`. Each follows its branch
+within about 20 minutes.
 
 | Package | Built from | Twin of |
 |---|---|---|
@@ -52,6 +53,7 @@ has `omarchy-dev`. Each follows its main within about 20 minutes.
 | `omaweb-dev` | `main` of [OrchardLinux/omaweb](https://github.com/OrchardLinux/omaweb) | `omaweb` |
 | `omacam-dev` | `main` of [OrchardLinux/camera](https://github.com/OrchardLinux/camera) | `omacam` |
 | `omactivity-dev` | `main` of [OrchardLinux/omactivity](https://github.com/OrchardLinux/omactivity) | `omactivity` |
+| `ladybird-dev` | `orchard` of [OrchardLinux/ladybird](https://github.com/OrchardLinux/ladybird) | `ladybird` |
 
 Each is built for every architecture its package is (aarch64 and armv7h). A
 twin **provides** its package at its own version and **conflicts** with it, so
@@ -134,10 +136,10 @@ Server = https://github.com/OrchardLinux/packages/releases/download/repo-edge-$a
 ```
 
 ```sh
-pacman -Sy omarchy-a-dev omaweb-dev omacam-dev omactivity-dev   # answer yes to removing each release package
+pacman -Sy omarchy-a-dev omaweb-dev omacam-dev omactivity-dev ladybird-dev   # answer yes to removing each release package
 ```
 
-Back to releases: `pacman -S omarchy-a omaweb omacam omactivity`, then remove
+Back to releases: `pacman -S omarchy-a omaweb omacam omactivity ladybird`, then remove
 the `[orchard-edge]` entry. It is signed like `[orchard]` (the same key, once
 it exists: docs/signing.md).
 
@@ -268,8 +270,9 @@ carries it moves on its own, and tablets get it with the next update:
   (`packages/wpewebkit/keys/`) and every patch of the recipe still applies.
   When one does not, the *Follow sources* run fails with the reason and
   nothing moves until the recipe is fixed (its PKGBUILD says how);
-- a new commit on the `main` of a source with a -dev twin (omarchy-a, omaweb,
-  camera, omactivity) moves that twin in `[orchard-edge]`; `[orchard]` does
+- a new commit on the followed branch of a source with a -dev twin (the `main`
+  of omarchy-a, omaweb, camera and omactivity, Ladybird's `orchard`) moves that
+  twin in `[orchard-edge]`; `[orchard]` does
   not change.
 
 How: the workflow *Follow sources* moves the pin (commit or orchard version,

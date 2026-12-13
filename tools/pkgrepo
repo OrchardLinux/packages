@@ -1003,7 +1003,7 @@ def selected_twins(repository=None, package=None):
 
 
 TWIN_HEADER = """# Written by tools/pkgrepo twins from ../../{release}/arch/PKGBUILD: change
-# that recipe, not this one. {name} is {release} built from the main branch of
+# that recipe, not this one. {name} is {release} built from the {branch} branch of
 # {repository} ([orchard-edge]): it provides {release} at its version and
 # conflicts with it, so installing it swaps {release} out, and installing
 # {release} again swaps it back. tools/pkgrepo edge moves the commit.
@@ -1026,7 +1026,8 @@ def twin_files(name, pkgrel):
     if text.count(released['sha256']) != 1:
         fail(f'{release}: the recipe does not name its archive checksum once, which its twin {name} needs')
     text = text.replace(released['sha256'], source['sha256'])
-    text = TWIN_HEADER.format(name=name, release=release, repository=source['repository']) + text
+    text = TWIN_HEADER.format(name=name, release=release, repository=source['repository'],
+                              branch=source.get('branch', 'main')) + text
     # After the recipe's own lists, so that they add to them.
     text = text.rstrip('\n') + f'\n\n# The twin of {release}.\nprovides+=("{release}=${{pkgver}}")\nconflicts+=({release})\n'
     files = {path.name: path.read_text() for path in directory.iterdir() if path.is_file() and path.name != 'PKGBUILD'}
@@ -1067,7 +1068,7 @@ def commit_count(repository, commit):
 
 
 def edge_follow(names_):
-    """Move the twins NAMES to their source's newest main commit: the moved names."""
+    """Move the twins NAMES to the newest commit of the branch they follow: the moved names."""
     moved = []
     for name in names_:
         source = pin(name)
@@ -1097,7 +1098,7 @@ def edge_follow(names_):
 
 
 def edge(args):
-    """The -dev twins to their source's newest main commit."""
+    """The -dev twins to the newest commit of the branch they follow."""
     edge_follow(selected_twins(args.repository, args.package))
     check()
 
