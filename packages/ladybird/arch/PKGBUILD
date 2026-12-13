@@ -41,9 +41,9 @@ backup=('etc/xdg/Ladybird/Settings.json')
 # The build's own flags (as the AUR's ladybird-git): makepkg's would change
 # what is compiled from the build that was tested.
 options=('!lto' '!debug' '!buildflags')
-_commit=4c263e2fb2a233a250ad10abd52b335ff2b21ed3
+_commit=870905be8d8bdd44b5a8e8f3c16c76a076fc2a3a
 source=("ladybird-${_commit}.tar.gz::https://codeload.github.com/OrchardLinux/ladybird/tar.gz/${_commit}")
-sha256sums=('6c2021de39c177416540f06c88b68796f634cba9b7020f9198a649f51e142263')
+sha256sums=('f2ca556089cd682a013a888b4d6eeb91f4ef3aca054e375d760fc36505d9f667')
 
 prepare() {
   cd "ladybird-${_commit}"
