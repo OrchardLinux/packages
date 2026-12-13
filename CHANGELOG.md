@@ -12,6 +12,14 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### wlroots0.20 1:0.20.2-9
+
+- A fullscreen app gets more of the GPU on the A7 to A10: when its window
+  covers the whole screen and nothing opaque is drawn over part of it, the
+  compositor no longer has the GPU load the previous frame before drawing
+  the window over all of it. On an iPad Air (A7) with a fullscreen game, the
+  compositor's GPU time per frame fell from 9.8 ms to 6.8 ms.
+
 ### labwc 1:0.20.2-27, wlroots0.20 1:0.20.2-8
 
 - The compositor lets go of the window buffers of apps that are covered or
