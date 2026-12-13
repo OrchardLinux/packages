@@ -29,6 +29,9 @@ to `main` publishes every changed version at once, so when merging, rename
   ARM atomic instructions (A9, A10): Ladybird's WebAssembly JIT now works on
   them, where before every module ran in the slower interpreter
   (OrchardLinux/ladybird#2).
+- WebGL pages (games, 3D) show every frame they draw, without a copy per frame,
+  and on tablets with 2 GiB of RAM or less Ladybird no longer keeps an idle
+  spare page process (about 18 MiB) (OrchardLinux/ladybird#3).
 
 ### ladybird 2026.12.13-3
 
