@@ -37,6 +37,12 @@ to `main` publishes every changed version at once, so when merging, rename
   It needs a kernel that swaps out shared GPU buffers (the dev kernels
   since 2026-12-12); with an older one nothing changes (Chris Durham).
 
+### ladybird 2026.12.13-5
+
+- WebGL games keep the screen updating while they draw: Ladybird no longer
+  stops its compositor until each WebGL frame is finished on the GPU
+  (OrchardLinux/ladybird#4).
+
 ### ladybird 2026.12.13-4
 
 - WebAssembly runs much faster on the tablets whose processors lack the newer

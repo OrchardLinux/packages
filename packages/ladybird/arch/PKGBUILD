@@ -7,7 +7,7 @@
 # (qtengine) reaches it.
 pkgname=ladybird
 pkgver=2026.12.13
-pkgrel=4
+pkgrel=5
 pkgdesc='Truly independent web browser, with touch input and the desktop theme'
 arch=('aarch64')
 url='https://github.com/OrchardLinux/ladybird'
@@ -41,9 +41,9 @@ backup=('etc/xdg/Ladybird/Settings.json')
 # The build's own flags (as the AUR's ladybird-git): makepkg's would change
 # what is compiled from the build that was tested.
 options=('!lto' '!debug' '!buildflags')
-_commit=870905be8d8bdd44b5a8e8f3c16c76a076fc2a3a
+_commit=8f8d2a5b58ee3a3cf01962e93a9ae9d8883fa6a6
 source=("ladybird-${_commit}.tar.gz::https://codeload.github.com/OrchardLinux/ladybird/tar.gz/${_commit}")
-sha256sums=('f2ca556089cd682a013a888b4d6eeb91f4ef3aca054e375d760fc36505d9f667')
+sha256sums=('0710cf1ad9507d73827a498dddf49f3c3f8a1010e5a243a1fdafdf84288682e3')
 
 prepare() {
   cd "ladybird-${_commit}"
