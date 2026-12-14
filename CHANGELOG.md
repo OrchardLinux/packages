@@ -18,7 +18,7 @@ to `main` publishes every changed version at once, so when merging, rename
   covers the whole screen and nothing opaque is drawn over part of it, the
   compositor no longer has the GPU load the previous frame before drawing
   the window over all of it. On an iPad Air (A7) with a fullscreen game, the
-  compositor's GPU time per frame fell from 9.8 ms to 6.8 ms.
+  compositor's GPU time per frame fell from 9.8 ms to 6.8 ms (nyg).
 
 ### libva-v4l2-request 1.2.r2.cac6ece-3
 
