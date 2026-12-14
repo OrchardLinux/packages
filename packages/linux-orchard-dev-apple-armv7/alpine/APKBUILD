@@ -10,7 +10,7 @@ pkgrel=0
 pkgdesc="orchard's dev Linux kernel, modules, device trees and initrd for Apple 32-bit SoCs (A5 to A6X)"
 url="https://github.com/OrchardLinux/orchard"
 arch="armv7"
-license="GPL-2.0-only AND ISC"
+license="GPL-2.0-only AND ISC AND GPL-3.0-or-later AND MIT AND BSD-3-Clause"
 # One kernel package per system: they share the kernel's and the hardware defaults' files.
 depends="!linux-orchard-apple-armv7"
 # It carries the regulatory database.

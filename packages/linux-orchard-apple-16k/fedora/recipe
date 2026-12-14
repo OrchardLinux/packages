@@ -10,7 +10,7 @@ pkgrel=1
 pkgdesc="orchard's Linux kernel, modules, device trees and initrd for Apple A9 and later (16 KiB pages)"
 url="https://github.com/OrchardLinux/orchard"
 arch="aarch64"
-license="GPL-2.0-only AND ISC"
+license="GPL-2.0-only AND ISC AND GPL-3.0-or-later AND MIT AND BSD-3-Clause"
 # One kernel package per system: they share the kernel's and the hardware defaults' files.
 conflicts="linux-orchard-apple-4k, linux-orchard-dev-apple-16k, linux-orchard-dev-apple-4k"
 # It carries the regulatory database: it takes the place of Fedora's wireless-regdb.
