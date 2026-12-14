@@ -12,6 +12,27 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### linux-orchard-apple-16k, -apple-4k, -apple-armv7 0.3.24-1 and their -dev twins (Debian, new)
+
+- orchard's kernel for Debian: every kernel package is now also published as
+  a Debian package, in a signed apt repository per architecture (`arm64`,
+  `armhf`). A Debian system on an iPad or iPhone gets kernel updates with its
+  ordinary `apt upgrade`, and its boot entries follow each update, keeping
+  the previous kernel as the fallback, as on Arch and Alpine.
+
+### wlroots0.20 1:0.20.2-9
+
+- A fullscreen app gets more of the GPU on the A7 to A10: when its window
+  covers the whole screen and nothing opaque is drawn over part of it, the
+  compositor no longer has the GPU load the previous frame before drawing
+  the window over all of it. On an iPad Air (A7) with a fullscreen game, the
+  compositor's GPU time per frame fell from 9.8 ms to 6.8 ms (nyg).
+
+### omacam 0.1.2-3, omacam-dev 0.1.2.19.g409e3397c46-2
+
+- Camera brings ffmpeg along, which it uses to record videos (video
+  recording from tlconde, OrchardLinux/camera#7).
+
 ### avd-fw 0.2-1 (new)
 
 - Firmware for the hardware video decoder of Apple chips, built from Asahi
