@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Check the installed package in a fresh container. No modem, NVMe or SIM needed.
+set -euo pipefail
+
+test -x /usr/bin/cellular-mav10
+test ! -L /usr/bin/cellular-mav10
+[[ $(head -c 4 /usr/bin/cellular-mav10) == $'\177ELF' ]]
+test -z "$(find /usr -name '*cellular-mav10*' \( -name '*.py' -o -name '*.pyc' -o -name '*.pyo' \) -print -quit)"
+test ! -e /usr/local/bin/cellular-mav10
+test ! -L /usr/local/bin/cellular-mav10
+test -s /usr/share/licenses/cellular-mav10/LICENSE
+
+unit=/usr/lib/systemd/system/cellular-mav10.service
+grep -Fxq 'RuntimeDirectory=cellular' "$unit"
+grep -Fxq 'StateDirectory=cellular' "$unit"
+grep -Fxq 'StateDirectoryMode=0711' "$unit"
+grep -Fxq 'ConditionPathExists=/etc/cellular/enabled' "$unit"
+grep -Fxq 'ConditionPathExists=/var/lib/cellular/activation-ticket.der' "$unit"
+grep -Fxq 'ExecStart=/usr/bin/cellular-mav10 up --ticket /var/lib/cellular/activation-ticket.der' "$unit"
+
+for file in /etc/cellular/enabled /var/lib/cellular/activation-ticket.der; do
+  test ! -e "$file"
+  test ! -L "$file"
+done
+
+link=/etc/systemd/system/multi-user.target.wants/cellular-mav10.service
+test ! -e "$link"
+test ! -L "$link"
+
+out=$(timeout -k 2 10 /usr/bin/cellular-mav10 --selftest)
+grep -Fq 'cellular-mav10 selftest: OK' <<<"$out"
