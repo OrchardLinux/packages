@@ -12,13 +12,14 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
-### cellular-mav10 0.1.0-1 (new)
+### cellular-mav10 0.1.1-1 (new)
 
 - Standalone C11 loader, Apple BSP QMI activation client, and Netlink `rmnet`
   (`RMNET_FLAGS_EGRESS_APPLE_TRAILER`) helper for Apple Mav10 (MDM9625M)
-  modems. Inactive on installation; reads baseband images read-only from the
-  device's own APFS volumes and requires `/etc/cellular/enabled` plus the unit's
-  `/var/lib/cellular/activation-ticket.der`.
+  modems. Inactive on installation and gated to the iPhone SE (`apple,n69u` /
+  `apple,n69` via `ExecCondition`); reads baseband images read-only from the
+  device's own APFS volumes, requires `/etc/cellular/enabled`, and uses
+  `/var/lib/cellular/activation-ticket.der` when present.
 
 ### libinput 1:1.33.1-1 (new), labwc 1:0.20.2-29
 

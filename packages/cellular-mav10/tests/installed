@@ -15,8 +15,12 @@ grep -Fxq 'RuntimeDirectory=cellular' "$unit"
 grep -Fxq 'StateDirectory=cellular' "$unit"
 grep -Fxq 'StateDirectoryMode=0711' "$unit"
 grep -Fxq 'ConditionPathExists=/etc/cellular/enabled' "$unit"
-grep -Fxq 'ConditionPathExists=/var/lib/cellular/activation-ticket.der' "$unit"
-grep -Fxq 'ExecStart=/usr/bin/cellular-mav10 up --ticket /var/lib/cellular/activation-ticket.der' "$unit"
+if grep -Fxq 'ConditionPathExists=/var/lib/cellular/activation-ticket.der' "$unit"; then
+  echo "unit must not require activation-ticket.der to start" >&2
+  exit 1
+fi
+grep -Fxq 'ExecCondition=/usr/bin/cellular-mav10 check-board' "$unit"
+grep -Fxq 'ExecStart=/usr/bin/cellular-mav10 up' "$unit"
 
 for file in /etc/cellular/enabled /var/lib/cellular/activation-ticket.der; do
   test ! -e "$file"
@@ -29,3 +33,12 @@ test ! -L "$link"
 
 out=$(timeout -k 2 10 /usr/bin/cellular-mav10 --selftest)
 grep -Fq 'cellular-mav10 selftest: OK' <<<"$out"
+
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+printf 'apple,n69u\0apple,s8000\0' > "$tmp/n69u"
+printf 'apple,n69\0apple,s8003\0' > "$tmp/n69"
+printf 'apple,n71m\0apple,s8003\0' > "$tmp/n71m"
+/usr/bin/cellular-mav10 check-board --compat "$tmp/n69u"
+/usr/bin/cellular-mav10 check-board --compat "$tmp/n69"
+! /usr/bin/cellular-mav10 check-board --compat "$tmp/n71m"
