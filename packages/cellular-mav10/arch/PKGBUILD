@@ -1,0 +1,28 @@
+# Userspace only. HSIC baseband power/transport, qmi_wwan and rmnet are kernel
+# features. No firmware, activation tickets or desktop applications.
+pkgname=cellular-mav10
+pkgver=0.1.1
+pkgrel=1
+pkgdesc='Loader and QMI/rmnet bring-up helper for Apple Mav10 (MDM9625M) modems'
+arch=('aarch64')
+url='https://github.com/Yojx21/cellular-mav10'
+license=('GPL-2.0-only')
+depends=('glibc')
+makedepends=('gcc' 'make')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('6085ce3f2488eef11db4c17c9843e73e04f2e2f8eddea5885edb5de44551dbc4')
+
+build() {
+  cd "$srcdir/${pkgname}-${pkgver}"
+  make
+}
+
+check() {
+  cd "$srcdir/${pkgname}-${pkgver}"
+  make check
+}
+
+package() {
+  cd "$srcdir/${pkgname}-${pkgver}"
+  make DESTDIR="$pkgdir" PREFIX=/usr install
+}
