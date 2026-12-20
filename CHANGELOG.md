@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### omarchy-a 0.6.2-3, omarchy-a-dev (pkgrel 2)
+
+- The menu's Install Package and Install AUR Package entries open their
+  package picker instead of closing at once: Omarchy A now brings `fzf`
+  along, which they need, as upstream Omarchy does (OrchardLinux/omarchy-a#541).
+
 ### cellular-mav10 0.1.1-1 (new)
 
 - Standalone C11 loader, Apple BSP QMI activation client, and Netlink `rmnet`
