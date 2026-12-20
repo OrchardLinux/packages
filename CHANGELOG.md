@@ -20,12 +20,15 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ### cellular-mav10 0.1.1-1 (new)
 
-- Standalone C11 loader, Apple BSP QMI activation client, and Netlink `rmnet`
-  (`RMNET_FLAGS_EGRESS_APPLE_TRAILER`) helper for Apple Mav10 (MDM9625M)
-  modems. Inactive on installation and gated to the iPhone SE (`apple,n69u` /
-  `apple,n69` via `ExecCondition`); reads baseband images read-only from the
-  device's own APFS volumes, requires `/etc/cellular/enabled`, and uses
-  `/var/lib/cellular/activation-ticket.der` when present.
+- Brings up the iPhone SE's modem (Apple Mav10, MDM9625M): a C loader that
+  boots it over Sahara with the phone's own firmware, Apple's activation
+  over QMI where a ticket is given, and mobile data over `rmnet` with
+  Apple's uplink trailer (Yojx21/cellular-mav10). Inactive on installation
+  (`/etc/cellular/enabled` starts it) and only on the iPhone SE (`n69u`,
+  `n69`). It takes the phone's files from `/usr/lib/firmware/apple/mav10`,
+  where an Orchard install copies them from iOS (also when the install erased
+  iOS), and otherwise reads them read-only from iOS's volumes at each start.
+  Uses `/var/lib/cellular/activation-ticket.der` when present.
 
 ### libinput 1:1.33.1-1 (new), labwc 1:0.20.2-29
 

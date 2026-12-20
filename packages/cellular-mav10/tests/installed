@@ -21,6 +21,14 @@ if grep -Fxq 'ConditionPathExists=/var/lib/cellular/activation-ticket.der' "$uni
 fi
 grep -Fxq 'ExecCondition=/usr/bin/cellular-mav10 check-board' "$unit"
 grep -Fxq 'ExecStart=/usr/bin/cellular-mav10 up' "$unit"
+# The install's copy of the phone's own files first, iOS's volumes otherwise.
+dropin=/usr/lib/systemd/system/cellular-mav10.service.d/orchard-firmware.conf
+grep -Fxq 'ExecStart=' "$dropin"
+grep -Fxq 'ExecStart=/usr/lib/cellular-mav10/cellular-mav10-up' "$dropin"
+up=/usr/lib/cellular-mav10/cellular-mav10-up
+test -x "$up"
+[[ $(head -n 1 "$up") == '#!/bin/sh' ]]
+test ! -e /usr/lib/firmware/apple/mav10
 
 for file in /etc/cellular/enabled /var/lib/cellular/activation-ticket.der; do
   test ! -e "$file"
@@ -41,4 +49,21 @@ printf 'apple,n69\0apple,s8003\0' > "$tmp/n69"
 printf 'apple,n71m\0apple,s8003\0' > "$tmp/n71m"
 /usr/bin/cellular-mav10 check-board --compat "$tmp/n69u"
 /usr/bin/cellular-mav10 check-board --compat "$tmp/n69"
-! /usr/bin/cellular-mav10 check-board --compat "$tmp/n71m"
+# `! cmd` never stops a `set -e` script: the refusal is checked by hand.
+if /usr/bin/cellular-mav10 check-board --compat "$tmp/n71m"; then
+  echo "check-board accepted the n71m" >&2
+  exit 1
+fi
+
+# With the install's copy the loader reads that folder; without it, iOS's
+# volumes (none here). Neither gets further without a modem.
+mkdir "$tmp/mav10"
+printf 'ticket' > "$tmp/mav10/bbticket.der"
+out=$(CELLULAR_MAV10_FIRMWARE="$tmp/mav10" timeout -k 2 5 "$up" 2>&1 || true)
+grep -Fq "from $tmp/mav10" <<<"$out"
+out=$(CELLULAR_MAV10_FIRMWARE="$tmp/none" timeout -k 2 5 "$up" 2>&1 || true)
+grep -Fq '[apfs]' <<<"$out"
+if grep -Fq "from $tmp" <<<"$out"; then
+  echo "cellular-mav10-up read a folder without the phone's files" >&2
+  exit 1
+fi

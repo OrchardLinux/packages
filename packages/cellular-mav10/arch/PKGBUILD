@@ -1,5 +1,8 @@
 # Userspace only. HSIC baseband power/transport, qmi_wwan and rmnet are kernel
-# features. No firmware, activation tickets or desktop applications.
+# features. No firmware, activation tickets or desktop applications: the
+# phone's own modem files come from an Orchard install's copy
+# (/usr/lib/firmware/apple/mav10, orchard's firmware recipe `unit` section),
+# else from iOS's volumes at each start (cellular-mav10-up).
 pkgname=cellular-mav10
 pkgver=0.1.1
 pkgrel=1
@@ -9,8 +12,12 @@ url='https://github.com/Yojx21/cellular-mav10'
 license=('GPL-2.0-only')
 depends=('glibc')
 makedepends=('gcc' 'make')
-source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('6085ce3f2488eef11db4c17c9843e73e04f2e2f8eddea5885edb5de44551dbc4')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
+        'cellular-mav10-up'
+        'orchard-firmware.conf')
+sha256sums=('6085ce3f2488eef11db4c17c9843e73e04f2e2f8eddea5885edb5de44551dbc4'
+            '5383adf9ff465ffb5b8d1b774436b775373bb3464ea5443d245722bdfa1fbf81'
+            '78182d8da36b2bd0d980c0903c99317f5c7527ddd11efcb4be564c82d751c2a2')
 
 build() {
   cd "$srcdir/${pkgname}-${pkgver}"
@@ -25,4 +32,7 @@ check() {
 package() {
   cd "$srcdir/${pkgname}-${pkgver}"
   make DESTDIR="$pkgdir" PREFIX=/usr install
+  install -Dm755 "$srcdir/cellular-mav10-up" "$pkgdir/usr/lib/cellular-mav10/cellular-mav10-up"
+  install -Dm644 "$srcdir/orchard-firmware.conf" \
+    "$pkgdir/usr/lib/systemd/system/cellular-mav10.service.d/orchard-firmware.conf"
 }
