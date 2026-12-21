@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### mesa 1:27.0.0.15-2, mesa-dev (pkgrel 2)
+
+- On the 32-bit boards with a Mali-400 or Mali-450 GPU (the Fire TV Stick
+  2nd generation and the Fire 7, MT8127), the desktop and apps draw with the
+  GPU through Mesa's lima driver instead of in software. Boards without that
+  GPU keep drawing as before.
+
 ### omarchy-a 0.6.2-3, omarchy-a-dev (pkgrel 2)
 
 - The menu's Install Package and Install AUR Package entries open their
