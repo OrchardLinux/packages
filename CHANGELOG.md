@@ -18,6 +18,9 @@ to `main` publishes every changed version at once, so when merging, rename
   2nd generation and the Fire 7, MT8127), the desktop and apps draw with the
   GPU through Mesa's lima driver instead of in software. Boards without that
   GPU keep drawing as before.
+- On the 32-bit boards with an Adreno GPU (the Galaxy S5's Adreno 330), the
+  desktop and apps can draw with the GPU through Mesa's freedreno driver
+  instead of in software.
 
 ### omarchy-a 0.6.2-3, omarchy-a-dev (pkgrel 2)
 

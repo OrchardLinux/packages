@@ -17,13 +17,17 @@
 # with sgx, the Gallium driver for the PowerVR SGX543 of the A5, A5X and A6
 # (Project Cascadia's, on orchard's apple-sgx kernel driver; it draws GLES 2),
 # lima, the Gallium driver for the Mali-400 and Mali-450 (the MT8127 of the
-# Fire TV Stick and the Fire 7; GLES 2 on the kernel's lima driver), and
-# softpipe (software OpenGL wherever the GPU is not used). Lima only renders:
-# kmsro, which Mesa builds with it, pairs it with the board's display driver
-# (mediatek and the other display-only drivers Mesa lists in
+# Fire TV Stick and the Fire 7; GLES 2 on the kernel's lima driver),
+# freedreno, the Gallium driver for the Adreno GPUs (the Adreno 330 of the
+# Galaxy S5, on the kernel's msm driver, whose one card is display and GPU
+# both), and softpipe (software OpenGL wherever the GPU is not used). Lima
+# only renders: kmsro, which Mesa builds with it, pairs it with the board's
+# display driver (mediatek and the other display-only drivers Mesa lists in
 # src/gallium/targets/dril/meson.build), so that GBM and EGL on the display's
-# card draw with the Mali. No LLVM: the SGX's and the Mali's shaders compile
-# without it, and llvmpipe is too big for a 1 GB phone.
+# card draw with the Mali. No LLVM: the SGX's, the Mali's and the Adreno's
+# shaders compile without it, and llvmpipe is too big for a 1 GB phone.
+# Freedreno talks to msm through Mesa's own code (src/freedreno/drm, Mesa's
+# default -Dfreedreno-kmds=msm), not libdrm's freedreno library.
 # sgx takes the one piece of iOS's GL driver it needs, the 3D pass's event
 # program, from the board's GPU firmware (orchard installs it as
 # /lib/firmware/apple/sgx543-<board>/gl-event.pds). A source without sgx (a
@@ -51,7 +55,7 @@ epoch=1
 # newer commit is a newer package), and the commit.
 pkgver=27.0.0.15.233738.ge5901912dba
 pkgrel=2
-pkgdesc="Mesa from the OrchardLinux fork: OpenGL through Zink or in software, the asahi drivers (OpenGL and Vulkan) for the Apple A12 GPU, the Vulkan driver for the Apple PowerVR GPUs, OpenGL ES on the SGX543 and the Mali-400/450 of the 32-bit boards, and the desktop's GPU probe"
+pkgdesc="Mesa from the OrchardLinux fork: OpenGL through Zink or in software, the asahi drivers (OpenGL and Vulkan) for the Apple A12 GPU, the Vulkan driver for the Apple PowerVR GPUs, OpenGL ES on the SGX543, the Mali-400/450 and the Adreno of the 32-bit boards, and the desktop's GPU probe"
 url="https://github.com/OrchardLinux/mesa"
 license=('MIT')
 arch=('aarch64' 'armv7h')
@@ -100,7 +104,7 @@ build() {
 	if [[ $CARCH == armv7h ]]; then
 		# X11 and GLX for Xwayland as in Arch's mesa; sgx where the source has it.
 		# lima brings kmsro, its pairing with the display driver.
-		local gallium=lima,softpipe
+		local gallium=lima,freedreno,softpipe
 		! grep -q "'sgx'" "mesa-${_commit}/meson.options" || gallium=sgx,${gallium}
 		_configure build "${common[@]}" --buildtype=release -Db_ndebug=true -Dllvm=disabled \
 			-Dvulkan-drivers= -Dgallium-drivers="${gallium}" -Dzstd=disabled -Dshader-cache=disabled \
@@ -134,15 +138,19 @@ package() {
 	[[ ${#gallium[@]} == 1 ]]
 	if [[ $CARCH == armv7h ]]; then
 		# lima on its render node, and through kmsro on a display-only card:
-		# mediatek is the MT8127's (the Fire TV Stick's and the Fire 7's). A
-		# driver left out still names itself in a stub ("lima: driver
-		# missing"): LIMA_DEBUG is lima's own.
+		# mediatek is the MT8127's (the Fire TV Stick's and the Fire 7's).
+		# freedreno on msm's card, which is the Galaxy S5's display and GPU
+		# both. A driver left out still names itself in a stub ("lima:
+		# driver missing"; freedreno's is msm's): LIMA_DEBUG is lima's own,
+		# FD_MESA_DEBUG freedreno's.
 		grep -q LIMA_DEBUG "${gallium[0]}"
-		if grep -q -e 'lima: driver missing' -e 'kmsro: driver missing' "${gallium[0]}"; then
-			echo "${gallium[0]}: built without lima or kmsro" >&2
+		grep -q FD_MESA_DEBUG "${gallium[0]}"
+		if grep -q -e 'lima: driver missing' -e 'kmsro: driver missing' -e 'msm: driver missing' "${gallium[0]}"; then
+			echo "${gallium[0]}: built without lima, kmsro or freedreno" >&2
 			return 1
 		fi
-		local drivers=(softpipe) files=(lib/dri/swrast_dri.so lib/dri/lima_dri.so lib/dri/mediatek_dri.so)
+		local drivers=(softpipe) files=(lib/dri/swrast_dri.so lib/dri/lima_dri.so lib/dri/mediatek_dri.so
+			lib/dri/msm_dri.so)
 		if grep -q "'sgx'" "mesa-${_commit}/meson.options"; then
 			drivers+=(apple_sgx) files+=(lib/dri/apple_sgx_dri.so)
 		fi
