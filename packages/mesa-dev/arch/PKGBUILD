@@ -75,7 +75,7 @@ conflicts=('mesa-libgl' 'mesa-orchard')
 conflicts_aarch64=('vulkan-powervr' 'vulkan-powervr-orchard')
 source=("mesa-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz" gpu-probe.c)
 sha256sums=('64ab5eef1de6723611ac1939ad7034910a06d1841317172c73f02272b856d14f'
-            '56a6d39884a71294c3fe3674efad3152199ee08f70f89f9ea5822ae0cf0520d0')
+            'fa92041fe7d9a0803d362a7254f1da6f7a50c79e7425b305f0c7c81bd57c42ab')
 
 # Configure DIR with OPTIONS, unless it is configured with them already: a
 # local build keeps its build directory (ci/build-package), and ninja then

@@ -3,6 +3,9 @@
  *
  * gpu-probe RENDER-NODE DISPLAY-CARD
  *
+ * RENDER-NODE may be the display card itself, where the desktop renders on
+ * that card (a GPU paired with a display-only driver through Mesa's kmsro).
+ *
  * Does what Labwc's GLES2 renderer does for one frame, without modesetting:
  * opens EGL on the render node, allocates one output buffer of the display's
  * size there, draws into it and reads it back. Exits 0 only if all of that
@@ -83,8 +86,10 @@ static GLuint shader(GLenum type, const char *source)
 int main(int argc, char **argv)
 {
     CHECK(argc == 3);
-    int render = open(argv[1], O_RDWR | O_CLOEXEC);
+    /* The display first: the first to open a card becomes its DRM master,
+     * which the mode probe below needs, also when both are the same card. */
     int kms = open(argv[2], O_RDWR | O_CLOEXEC);
+    int render = open(argv[1], O_RDWR | O_CLOEXEC);
     CHECK(render >= 0 && kms >= 0);
     /* The size Labwc's output buffers will have: the panel's mode. */
     uint32_t width = 0, height = 0;
