@@ -35,6 +35,13 @@ to `main` publishes every changed version at once, so when merging, rename
   has tried it on a phone yet.
 - Restart the phone after this update.
 
+### labwc 1:0.20.2-31
+
+- A tap that lands on a panel or the on-screen keyboard while it is being
+  redrawn or taken away no longer ends the desktop session (every open app
+  closed and the lock screen came back). This is upstream labwc's fix for
+  labwc/labwc#3821, seen on an iPhone XS and an iPhone 8.
+
 ### mesa 1:27.0.0.15-2, mesa-dev (pkgrel 2)
 
 - GPU acceleration (PowerVR and Asahi Vulkan, and Zink on top of them) keeps
