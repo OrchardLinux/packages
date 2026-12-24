@@ -2,9 +2,9 @@
 # build, unchanged, with the scriptlets and file triggers that run boot-entries.
 # ci/container-build-fedora builds it. `tools/pkgrepo bump` moves it to a new dev build.
 pkgname=linux-orchard-dev-apple-4k
-_tag=dev-20261224.1817
+_tag=dev-20261224.1827
 _platform=apple-4k
-pkgver=20261224.1817
+pkgver=20261224.1827
 pkgrel=1
 pkgdesc="orchard's dev Linux kernel, modules, device trees and initrd for Apple A7, A8 and A8X"
 url="https://github.com/OrchardLinux/orchard"
@@ -16,7 +16,7 @@ conflicts="linux-orchard-apple-16k, linux-orchard-apple-4k, linux-orchard-dev-ap
 obsoletes="wireless-regdb"
 provides="wireless-regdb"
 source="$url/releases/download/$_tag/platform-$_platform.tar.gz"
-sha512sum=07aec7441e53194d80c88596a50239feb34fc2a6be7269d8a16c642512e7331bae135a1d519dc44e23e5f217357f68346d3fa73e99119e3320b1f482d3ea09e5
+sha512sum=822c73c21644aaee1fb3dfe09513d3a80deda67f91a131d263f9004b37aafeb149cfb59b4fb178ed39daf9ce9861e24d55ed0dcd2a36eb87839ac67ced91c117
 
 package() {
 	# The layer's usr/ is the package.
