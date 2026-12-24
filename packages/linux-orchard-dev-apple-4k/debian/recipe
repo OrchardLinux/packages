@@ -2,9 +2,9 @@
 # build, unchanged, with the maintainer scripts and triggers that run boot-entries.
 # ci/container-build-debian builds it. `tools/pkgrepo bump` moves it to a new dev build.
 pkgname=linux-orchard-dev-apple-4k
-_tag=dev-20261224.1749
+_tag=dev-20261224.1817
 _platform=apple-4k
-pkgver=20261224.1749
+pkgver=20261224.1817
 pkgrel=1
 pkgdesc="orchard's dev Linux kernel, modules, device trees and initrd for Apple A7, A8 and A8X"
 url="https://github.com/OrchardLinux/orchard"
@@ -15,7 +15,7 @@ conflicts="linux-orchard-apple-16k, linux-orchard-apple-4k, linux-orchard-dev-ap
 replaces="linux-orchard-apple-16k, linux-orchard-apple-4k, linux-orchard-dev-apple-16k, wireless-regdb"
 provides="wireless-regdb"
 source="$url/releases/download/$_tag/platform-$_platform.tar.gz"
-sha512sum=25e0243a089ebdd06ca448de1ad44fade3d223fd31c3bc84e9908a5348bcf5bcc1d9e4b09175f58526d38708c4b7b30f91c6c3f692352a8ab02bfc8d58401c5b
+sha512sum=07aec7441e53194d80c88596a50239feb34fc2a6be7269d8a16c642512e7331bae135a1d519dc44e23e5f217357f68346d3fa73e99119e3320b1f482d3ea09e5
 
 package() {
 	# The layer's usr/ is the package.
