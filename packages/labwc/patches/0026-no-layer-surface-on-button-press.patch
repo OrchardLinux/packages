@@ -1,0 +1,40 @@
+From 7ca09c6b70522ec18af92a66eff0e1db65d0bc0a Mon Sep 17 00:00:00 2001
+From: Johan Malm <jgm323@gmail.com>
+Date: Sun, 13 Dec 2026 15:32:16 +0000
+Subject: [PATCH] desktop: fix abort() due to missing layer-surface on button
+ press
+
+Fix intermitten abort() with on-screen keyboard whose layer surface is
+torn down and rebuilt every time its layout changes or it is resized.
+
+Fixes: #3821
+
+Helped-by: @willthehuman
+---
+ src/desktop.c | 13 ++++++++++++-
+ 1 file changed, 12 insertions(+), 1 deletion(-)
+
+diff --git a/src/desktop.c b/src/desktop.c
+index f9d496ae44..ba0946a65f 100644
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -373,7 +373,18 @@ get_cursor_context(void)
+ 				}
+ 				return ret;
+ 			case LAB_NODE_LAYER_SURFACE:
+-				ret.type = LAB_NODE_LAYER_SURFACE;
++				/*
++				 * The scene node and its wlr_surface are not
++				 * created and destroyed atomically with respect
++				 * to input.  The layer-surface can be NULL
++				 * while it is being committed, reconfigured,
++				 * resized or destroyed.
++				 */
++				if (ret.surface) {
++					ret.type = LAB_NODE_LAYER_SURFACE;
++				} else {
++					ret.type = LAB_NODE_NONE;
++				}
+ 				return ret;
+ 			case LAB_NODE_LAYER_POPUP:
+ 			case LAB_NODE_SESSION_LOCK_SURFACE:
