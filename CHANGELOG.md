@@ -12,6 +12,29 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### cellular-intel 0.r1798102700.gd7d9fb9d5aa7-1
+
+- Calls over 2G and 3G have sound without a phone app. A call made over VoLTE
+  or Wi-Fi Calling now also reaches a phone that has only 3G or 2G, and the
+  caller hears that it rings.
+- On the iPhone 8, too, calls have sound, and VoLTE and Wi-Fi Calling are
+  available. Nobody has tested them there yet.
+- A call or a text wakes the sleeping phone. This needs a kernel with
+  OrchardLinux/linux#584.
+- While the screen is dark, calls come in over VoLTE, because Wi-Fi is off
+  during sleep. Wi-Fi Calling returns when the phone is in use again.
+- After a call over 2G, VoLTE is back within seconds. Before, it could be
+  missing for up to two minutes.
+- The service reads the modem files that an Orchard installation copies from
+  the phone's iOS. Only the activation ticket is added by hand, with
+  `sudo cellular provision FILE`. Files that were added by hand keep working.
+- Mobile data also works on networks that give out IPv6, alone or next to IPv4,
+  and when the network adds the operator's code to the access point name. No
+  network with IPv6 was at hand to test this.
+- The iPhone XR has a first profile for data and texts, without calls. Nobody
+  has tried it on a phone yet.
+- Restart the phone after this update.
+
 ### mesa 1:27.0.0.15-2, mesa-dev (pkgrel 2)
 
 - GPU acceleration (PowerVR and Asahi Vulkan, and Zink on top of them) keeps
