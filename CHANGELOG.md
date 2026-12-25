@@ -35,6 +35,11 @@ to `main` publishes every changed version at once, so when merging, rename
   has tried it on a phone yet.
 - Restart the phone after this update.
 
+### labwc 1:0.20.2-32
+
+- Unlocking the screen no longer pops a minimized app back on top of the home
+  screen.
+
 ### labwc 1:0.20.2-31
 
 - A tap that lands on a panel or the on-screen keyboard while it is being
