@@ -54,6 +54,7 @@ class Recipes(unittest.TestCase):
         self.assertEqual(pkgrepo.recipe('mesa')['arch'], ['aarch64', 'armv7h'])
         self.assertEqual(pkgrepo.recipe('omacalc')['arch'], ['armv7h'])
         self.assertEqual(pkgrepo.recipe('cellular-intel')['arch'], ['aarch64'])
+        self.assertEqual(pkgrepo.recipe('cellular-mav10')['arch'], ['aarch64'])
         self.assertEqual(pkgrepo.recipe('labwc')['arch'], ['aarch64', 'armv7h'])
         self.assertEqual(pkgrepo.recipe('wpewebkit')['arch'], ['aarch64', 'armv7h'])
 
