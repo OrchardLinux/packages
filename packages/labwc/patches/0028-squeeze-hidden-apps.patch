@@ -1,0 +1,502 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chris Durham <47431093+cDurham@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 16:00:00 -0700
+Subject: [PATCH] squeeze: reclaim most of an app's memory once it is hidden
+
+An app that is not drawn keeps its memory until the machine runs short.
+Ask the kernel to reclaim 70% of its data (memory.reclaim of the app's
+systemd scope) 10 s after it was last drawn, in small steps on a thread,
+and stop when it is drawn again. Only data that can go to compressed swap
+is asked for and counted: program code is slow to read back, and pinned
+GPU buffers cannot go. An app that grows back while hidden is squeezed
+again after 1, 2, 4... minutes. The app keeps running. Nothing happens
+while half of the memory is available. LABWC_SQUEEZE_HIDDEN_MS sets the
+time; 0 turns it off.
+
+Assisted-by: LLM
+---
+ include/squeeze.h          |  13 ++
+ include/view.h             |   4 +
+ src/common/scene-helpers.c |   2 +
+ src/meson.build            |   1 +
+ src/squeeze.c              | 406 +++++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 426 insertions(+)
+
+diff --git a/include/squeeze.h b/include/squeeze.h
+new file mode 100644
+index 0000000..9280a24
+--- /dev/null
++++ b/include/squeeze.h
+@@ -0,0 +1,13 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_SQUEEZE_H
++#define LABWC_SQUEEZE_H
++
++/**
++ * squeeze_hidden_apps_later() - look for apps to move out of RAM
++ *
++ * Called after each committed frame. An app none of whose windows has been
++ * drawn for a while has most of its memory reclaimed, again if it grows back.
++ */
++void squeeze_hidden_apps_later(void);
++
++#endif /* LABWC_SQUEEZE_H */
+diff --git a/include/view.h b/include/view.h
+index 188da24..61f00cb 100644
+--- a/include/view.h
++++ b/include/view.h
+@@ -191,6 +191,10 @@ struct view {
+ 	bool shaded;
+ 	bool minimized;
+ 	bool was_minimized_by_show_desktop_action;
++	uint64_t hidden_since; /* msec, 0 while drawn; both for squeeze.c */
++	int squeezes;
++	uint64_t next_squeeze; /* msec */
++	unsigned long long squeezed_from; /* bytes, before the first */
+ 	enum view_axis maximized;
+ 	bool fullscreen;
+ 	bool tearing_hint;
+diff --git a/src/common/scene-helpers.c b/src/common/scene-helpers.c
+index f3c4b7a..a7c6fca 100644
+--- a/src/common/scene-helpers.c
++++ b/src/common/scene-helpers.c
+@@ -14,6 +14,7 @@
+ #include "labwc.h"
+ #include "magnifier.h"
+ #include "output.h"
++#include "squeeze.h"
+ 
+ /*
+  * The renderer keeps every client buffer it has drawn imported until the
+@@ -199,6 +200,7 @@ lab_wlr_scene_output_commit(struct wlr_scene_output *scene_output,
+ 	}
+ 	if (committed) {
+ 		release_idle_imports_later();
++		squeeze_hidden_apps_later();
+ 		if (state == &output->pending) {
+ 			wlr_output_state_finish(&output->pending);
+ 			wlr_output_state_init(&output->pending);
+diff --git a/src/meson.build b/src/meson.build
+index 95a3616..6700898 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -27,6 +27,7 @@ labwc_sources = files(
+   'show-desktop.c',
+   'snap-constraints.c',
+   'snap.c',
++  'squeeze.c',
+   'tearing.c',
+   'theme.c',
+   'view.c',
+diff --git a/src/squeeze.c b/src/squeeze.c
+new file mode 100644
+index 0000000..d8b5f0d
+--- /dev/null
++++ b/src/squeeze.c
+@@ -0,0 +1,406 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * An app that is no longer drawn keeps its memory until the whole machine runs
++ * short, and then the app in front pays for the reclaim. Here the kernel is
++ * asked to reclaim most of a hidden app's memory (memory.reclaim of its systemd
++ * scope) some seconds after it was last drawn. The app is not paused.
++ *
++ * It goes in small steps with pauses, on a thread of its own, and stops short of
++ * the whole: asking for everything at once also takes the pages the app is
++ * using, and its sound breaks. It stops when the app is drawn again.
++ *
++ * Only the app's data goes (swappiness=max), to compressed swap. Its program code
++ * would have to be read back from storage, and the app waits for that when it
++ * returns; the kernel can drop it at any time and counts it as available.
++ *
++ * An app still busy takes memory back, most of all one that has just started. So
++ * a hidden app that has grown back is squeezed again after 1, 2, 4... minutes,
++ * and left alone after about an hour.
++ *
++ * Goal and growth are measured in data that can go. Program files and pinned GPU
++ * buffers cannot; counted in, they make it push the same busy pages out again
++ * and again.
++ *
++ * The timer runs only while an app waits for its turn: an idle screen without
++ * hidden apps wakes nothing. LABWC_SQUEEZE_HIDDEN_MS sets the time (0: never).
++ */
++#define _GNU_SOURCE
++#include "squeeze.h"
++#include <fcntl.h>
++#include <pixman.h>
++#include <pthread.h>
++#include <signal.h>
++#include <stdatomic.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/resource.h>
++#include <time.h>
++#include <unistd.h>
++#include <wlr/types/wlr_compositor.h>
++#include <wlr/types/wlr_scene.h>
++#include <wlr/util/log.h>
++#include "labwc.h"
++#include "session-lock.h"
++#include "view.h"
++
++#define SQUEEZE_STEP (8ull << 20)
++#define SQUEEZE_PERCENT 70
++#define SQUEEZE_PAUSE_NSEC 100000000l
++#define SQUEEZE_REFUSED_MAX 3
++#define SQUEEZE_AGAIN_MSEC 60000
++#define SQUEEZES_MAX 7
++
++static struct wl_event_source *timer;
++static uint64_t armed_for; /* msec, 0: not armed */
++static int delay_msec = -1;
++
++static char job_scope[512]; /* the thread's while job_running */
++static atomic_bool job_running;
++static atomic_bool job_cancel;
++
++static uint64_t
++now_msec(void)
++{
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	return (uint64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++static void
++arm_timer(uint64_t when)
++{
++	if (armed_for && armed_for <= when) {
++		return;
++	}
++	uint64_t now = now_msec();
++	armed_for = when;
++	wl_event_source_timer_update(timer, when > now ? (int)(when - now) : 1);
++}
++
++static void
++find_drawn_buffer(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
++{
++	bool *drawn = data;
++	*drawn |= buffer->primary_output != NULL;
++}
++
++static void
++add_opaque_region(struct wlr_surface *surface, int sx, int sy, void *data)
++{
++	pixman_region32_t region;
++	pixman_region32_init(&region);
++	pixman_region32_copy(&region, &surface->opaque_region);
++	pixman_region32_translate(&region, sx, sy);
++	pixman_region32_union(data, data, &region);
++	pixman_region32_fini(&region);
++}
++
++/* Opaque but for a little, such as rounded corners. */
++static bool
++view_is_opaque(struct view *view)
++{
++	pixman_region32_t opaque;
++	pixman_region32_init(&opaque);
++	wlr_surface_for_each_surface(view->surface, add_opaque_region, &opaque);
++	int nr_rects;
++	pixman_box32_t *rects = pixman_region32_rectangles(&opaque, &nr_rects);
++	int64_t area = 0;
++	for (int i = 0; i < nr_rects; i++) {
++		area += (int64_t)(rects[i].x2 - rects[i].x1)
++			* (rects[i].y2 - rects[i].y1);
++	}
++	pixman_region32_fini(&opaque);
++	return area * 10 >= (int64_t)view->current.width * view->current.height * 9;
++}
++
++/* Behind another app's maximized or fullscreen window. */
++static bool
++view_is_covered(struct view *view)
++{
++	struct view *above;
++	wl_list_for_each(above, &server.views, link) {
++		if (above == view) {
++			return false;
++		}
++		if (above->mapped && above->surface && !above->minimized
++				&& above->scene_tree->node.enabled
++				&& above->output == view->output
++				&& (above->fullscreen
++					|| above->maximized == VIEW_AXIS_BOTH)
++				&& view_get_root(above) != view_get_root(view)
++				&& view_is_opaque(above)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/* Minimized windows and those on another workspace are not drawn either. */
++static bool
++view_is_drawn(struct view *view)
++{
++	bool drawn = false;
++	wlr_scene_node_for_each_buffer(&view->scene_tree->node,
++		find_drawn_buffer, &drawn);
++	return drawn && !view_is_covered(view);
++}
++
++static bool
++read_file(const char *path, char *buf, size_t size)
++{
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0) {
++		return false;
++	}
++	ssize_t len = read(fd, buf, size - 1);
++	close(fd);
++	if (len <= 0) {
++		return false;
++	}
++	buf[len] = '\0';
++	return true;
++}
++
++/* The app's own scope or service below app.slice, else false. */
++static bool
++view_get_scope(struct view *view, char *scope, size_t size)
++{
++	pid_t pid = view->impl->get_pid ? view->impl->get_pid(view) : -1;
++	if (pid <= 0) {
++		return false;
++	}
++	char path[64], cgroup[512];
++	snprintf(path, sizeof(path), "/proc/%d/cgroup", (int)pid);
++	if (!read_file(path, cgroup, sizeof(cgroup))
++			|| strncmp(cgroup, "0::/", 4)) {
++		return false;
++	}
++	cgroup[strcspn(cgroup, "\n")] = '\0';
++	char *part = strstr(cgroup, "/app.slice/");
++	while (part) {
++		char *end = strchr(part + 1, '/');
++		size_t len = end ? (size_t)(end - part) : strlen(part);
++		if ((len > 6 && !strncmp(part + len - 6, ".scope", 6))
++				|| (len > 8 && !strncmp(part + len - 8, ".service", 8))) {
++			part[len] = '\0';
++			int n = snprintf(scope, size, "/sys/fs/cgroup%s", cgroup + 3);
++			return n > 0 && (size_t)n < size;
++		}
++		part = end;
++	}
++	return false;
++}
++
++/* With half the memory available there is nothing to gain. */
++static bool
++memory_is_plentiful(void)
++{
++	char buf[512];
++	unsigned long long total = 0, available = 0;
++	if (!read_file("/proc/meminfo", buf, sizeof(buf))) {
++		return true;
++	}
++	char *line = strstr(buf, "MemAvailable:");
++	if (!line || sscanf(buf, "MemTotal: %llu", &total) != 1
++			|| sscanf(line, "MemAvailable: %llu", &available) != 1) {
++		return true;
++	}
++	return available >= total / 2;
++}
++
++/* The data that can go to swap: anonymous and shared, not pinned. */
++static unsigned long long
++scope_get_size(const char *scope)
++{
++	char path[600], buf[4096];
++	unsigned long long inactive = 0, active = 0;
++	snprintf(path, sizeof(path), "%s/memory.stat", scope);
++	if (!read_file(path, buf, sizeof(buf))) {
++		return 0;
++	}
++	char *line = strstr(buf, "\ninactive_anon ");
++	if (line) {
++		sscanf(line, " inactive_anon %llu", &inactive);
++	}
++	line = strstr(buf, "\nactive_anon ");
++	if (line) {
++		sscanf(line, " active_anon %llu", &active);
++	}
++	return inactive + active;
++}
++
++static void *
++squeeze(void *data)
++{
++	char path[600], buf[32];
++	setpriority(PRIO_PROCESS, gettid(), 10);
++
++	unsigned long long goal = scope_get_size(job_scope) / 100 * SQUEEZE_PERCENT;
++	snprintf(path, sizeof(path), "%s/memory.reclaim", job_scope);
++	int fd = open(path, O_WRONLY | O_CLOEXEC);
++	int len = snprintf(buf, sizeof(buf), "%llu swappiness=max", SQUEEZE_STEP);
++	int refused = 0;
++	for (unsigned long long done = 0; fd >= 0 && done + SQUEEZE_STEP <= goal
++			&& refused < SQUEEZE_REFUSED_MAX && !job_cancel;) {
++		if (write(fd, buf, len) == len) {
++			done += SQUEEZE_STEP;
++		} else {
++			refused++;
++		}
++		nanosleep(&(struct timespec){ .tv_nsec = SQUEEZE_PAUSE_NSEC }, NULL);
++	}
++	if (fd >= 0) {
++		close(fd);
++	}
++	job_running = false;
++	return NULL;
++}
++
++static bool
++start_squeeze(const char *scope)
++{
++	snprintf(job_scope, sizeof(job_scope), "%s", scope);
++	job_cancel = false;
++	job_running = true;
++
++	/* The signals are the event loop's. */
++	sigset_t all, old;
++	sigfillset(&all);
++	pthread_sigmask(SIG_SETMASK, &all, &old);
++	pthread_t thread;
++	bool started = !pthread_create(&thread, NULL, squeeze, NULL);
++	pthread_sigmask(SIG_SETMASK, &old, NULL);
++	if (started) {
++		pthread_detach(thread);
++		wlr_log(WLR_INFO, "squeezing hidden app %s", strrchr(scope, '/') + 1);
++	} else {
++		job_running = false;
++	}
++	return started;
++}
++
++/* An app with a window that is drawn, or was a moment ago, is in use. */
++static bool
++scope_is_in_use(const char *scope, uint64_t now)
++{
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		char other[512];
++		if (view->mapped && (!view->hidden_since
++					|| now - view->hidden_since < (uint64_t)delay_msec)
++				&& view_get_scope(view, other, sizeof(other))
++				&& !strcmp(scope, other)) {
++			return true;
++		}
++	}
++	return false;
++}
++
++/* The next look at the app: all its windows wait together. */
++static void
++schedule_again(const char *scope, int squeezes, unsigned long long from,
++		uint64_t now)
++{
++	uint64_t next = now + ((uint64_t)SQUEEZE_AGAIN_MSEC << (squeezes - 1));
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		char other[512];
++		if (view->mapped && view_get_scope(view, other, sizeof(other))
++				&& !strcmp(scope, other)) {
++			view->squeezes = squeezes;
++			view->squeezed_from = from;
++			view->next_squeeze = next;
++		}
++	}
++}
++
++static int
++handle_timer(void *data)
++{
++	armed_for = 0;
++	/* The lock screen and the overview cover or move windows still in use. */
++	if (server.session_lock_manager->locked
++			|| server.input_mode == LAB_INPUT_STATE_OVERVIEW) {
++		return 0;
++	}
++
++	uint64_t now = now_msec();
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (!view->mapped || view_is_drawn(view)) {
++			view->hidden_since = 0;
++			view->squeezes = 0;
++		} else if (!view->hidden_since) {
++			view->hidden_since = now;
++		}
++	}
++
++	wl_list_for_each(view, &server.views, link) {
++		if (!view->hidden_since || view->squeezes >= SQUEEZES_MAX) {
++			continue;
++		}
++		uint64_t due = view->squeezes ? view->next_squeeze
++			: view->hidden_since + delay_msec;
++		if (now < due || job_running) {
++			arm_timer(now < due ? due : now + delay_msec / 2 + 1);
++			continue;
++		}
++		char scope[512];
++		if (!view_get_scope(view, scope, sizeof(scope))) {
++			view->squeezes = SQUEEZES_MAX; /* not an app of its own */
++			continue;
++		}
++		unsigned long long size = scope_get_size(scope);
++		unsigned long long from = view->squeezes ? view->squeezed_from : size;
++		bool wanted = !memory_is_plentiful() && !scope_is_in_use(scope, now)
++			&& (!view->squeezes || size > from / 2);
++		if (wanted && !start_squeeze(scope)) {
++			wanted = false;
++		}
++		if (wanted || view->squeezes) {
++			schedule_again(scope, view->squeezes + 1, from, now);
++			if (view->squeezes < SQUEEZES_MAX) {
++				arm_timer(view->next_squeeze);
++			}
++		}
++	}
++	return 0;
++}
++
++void
++squeeze_hidden_apps_later(void)
++{
++	if (delay_msec < 0) {
++		const char *env = getenv("LABWC_SQUEEZE_HIDDEN_MS");
++		delay_msec = env ? atoi(env) : 10000;
++		if (delay_msec < 0) {
++			delay_msec = 0;
++		}
++	}
++	if (!delay_msec) {
++		return;
++	}
++	if (job_running && server.input_mode == LAB_INPUT_STATE_OVERVIEW) {
++		job_cancel = true;
++	}
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (!view->squeezes || !view->mapped || !view_is_drawn(view)) {
++			continue;
++		}
++		/* Back again. */
++		view->hidden_since = 0;
++		view->squeezes = 0;
++		char scope[512];
++		if (job_running && view_get_scope(view, scope, sizeof(scope))
++				&& !strcmp(scope, job_scope)) {
++			job_cancel = true;
++		}
++	}
++	if (!timer) {
++		timer = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_timer, NULL);
++	}
++	arm_timer(now_msec() + delay_msec / 2 + 1);
++}
