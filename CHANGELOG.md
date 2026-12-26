@@ -35,6 +35,15 @@ to `main` publishes every changed version at once, so when merging, rename
   has tried it on a phone yet.
 - Restart the phone after this update.
 
+### labwc 1:0.20.2-33
+
+- An app that is out of sight for 10 seconds (minimized, on another workspace
+  or behind a maximized app) gives most of its memory back, so the app in
+  front has more. It keeps running, and is moved back into memory as it is
+  used again. Nothing happens while half of the memory is free.
+  `LABWC_SQUEEZE_HIDDEN_MS` in labwc's `environment` file sets the time in
+  milliseconds; 0 turns it off.
+
 ### labwc 1:0.20.2-32
 
 - Unlocking the screen no longer pops a minimized app back on top of the home
