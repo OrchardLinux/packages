@@ -10,8 +10,10 @@
 # - the Vulkan drivers for the Apple PowerVR GPUs orchard's powervr kernel
 #   driver runs (the A10's and the A9's) and for the A12's G11 (asahi);
 # - OpenGL, GLES, EGL, GBM and GLX with the drivers the tablets use: Zink (the
-#   GPU desktop, on the Vulkan driver above), asahi, and llvmpipe and softpipe
-#   (software OpenGL, on every board and wherever the GPU is not used).
+#   GPU desktop, on the Vulkan driver above), asahi, panfrost (the Mali-T760 of
+#   the Galaxy S6's Exynos 7420, and the other Midgard and Bifrost Malis), and
+#   llvmpipe and softpipe (software OpenGL, on every board and wherever the GPU
+#   is not used).
 #
 # On the 32-bit boards (armv7h), one build: OpenGL, GLES 2, EGL, GBM and GLX
 # with sgx, the Gallium driver for the PowerVR SGX543 of the A5, A5X and A6
@@ -44,7 +46,7 @@ epoch=1
 # Mesa's version, the commit's number on the fork's main branch (so that a
 # newer commit is a newer package), and the commit.
 pkgver=27.0.0.15.233797.g9e309726c5d
-pkgrel=1
+pkgrel=2
 pkgdesc="Mesa from the OrchardLinux fork: OpenGL through Zink or in software, the asahi drivers (OpenGL and Vulkan) for the Apple A12 GPU, the Vulkan driver for the Apple PowerVR GPUs, OpenGL ES on the SGX543 of the 32-bit boards, and the desktop's GPU probe"
 url="https://github.com/OrchardLinux/mesa"
 license=('MIT')
@@ -110,10 +112,11 @@ build() {
 		#   makepkg's CFLAGS give every file anyway, coming after meson's.
 		# - OpenGL: X11 and GLX are for applications under Xwayland, as in
 		#   Arch's mesa; asahi is the A12's GPU (G11), which OrchardLinux/mesa
-		#   builds it for.
+		#   builds it for; panfrost is the Galaxy S6's Mali-T760. Its Rust part is a
+		#   compiler for newer Malis (Valhall and later).
 		_configure build "${common[@]}" --buildtype=debugoptimized -Db_ndebug=true -Dllvm=enabled \
 			-Dshared-llvm=enabled -Dvulkan-drivers=imagination,asahi \
-			-Dgallium-drivers=zink,llvmpipe,softpipe,asahi
+			-Dgallium-drivers=zink,llvmpipe,softpipe,asahi,panfrost -Dpanfrost-rust=false
 	fi
 	ninja -C build
 	# This package's GBM, and the system's libglvnd and libdrm in front of it:
@@ -143,9 +146,9 @@ package() {
 		install -Dm 644 "mesa-${_commit}/docs/license.rst" "${pkgdir}/usr/share/licenses/${pkgname}/license.rst"
 		return
 	fi
-	for driver in zink llvmpipe softpipe asahi; do grep -q "${driver}" "${gallium[0]}"; done
+	for driver in zink llvmpipe softpipe asahi panfrost; do grep -q "${driver}" "${gallium[0]}"; done
 	for file in lib/libEGL_mesa.so.0 lib/libGLX_mesa.so.0 lib/libgbm.so.1 lib/gbm/dri_gbm.so lib/dri/zink_dri.so \
-		lib/dri/asahi_dri.so \
+		lib/dri/asahi_dri.so lib/dri/panfrost_dri.so \
 		lib/dri/swrast_dri.so lib/dri/kms_swrast_dri.so share/glvnd/egl_vendor.d/50_mesa.json; do
 		[[ -e ${pkgdir}/usr/${file} ]]
 	done

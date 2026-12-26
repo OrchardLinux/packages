@@ -1,0 +1,13 @@
+# Before anything else runs what was just installed.
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Target = usr/*
+Target = opt/*
+
+[Action]
+Description = Working around Cortex-A53 erratum 843419...
+When = PostTransaction
+Exec = /usr/bin/fix-cortex-a53-843419 -
+NeedsTargets
