@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 1:0.20.2-33
+
+- Apps matched by a maximize-on-first-map window rule receive their maximized
+  size on the first configure instead of opening at a windowed size and
+  resizing a frame later. Rules with a title filter, UnMaximize overrides, and
+  child dialogs keep their own size.
+
 ### cellular-intel 0.r1798102700.gd7d9fb9d5aa7-1
 
 - Calls over 2G and 3G have sound without a phone app. A call made over VoLTE
