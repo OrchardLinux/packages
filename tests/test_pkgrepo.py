@@ -56,6 +56,13 @@ class Recipes(unittest.TestCase):
         self.assertEqual(pkgrepo.recipe('cellular-intel')['arch'], ['aarch64'])
         self.assertEqual(pkgrepo.recipe('labwc')['arch'], ['aarch64', 'armv7h'])
         self.assertEqual(pkgrepo.recipe('wpewebkit')['arch'], ['aarch64', 'armv7h'])
+        # x264's PMUSERENR probe is in the 32-bit ARM CPU detection only.
+        self.assertEqual(pkgrepo.recipe('x264')['arch'], ['armv7h'])
+
+    def test_x264_keeps_archs_epoch_and_outranks_alarms_pkgrel(self):
+        # Arch Linux ARM has 3:0.165.r3222.b35605a-2; an epoch below 3 or a
+        # pkgrel not above 2 would never replace it on an existing tablet.
+        self.assertEqual(pkgrepo.recipe('x264')['version'], '3:0.165.r3222.b35605a-3')
 
     def test_yay_is_on_every_board_and_follows_its_releases(self):
         # One rule for every board: upstream Omarchy publishes yay for 64-bit only.
