@@ -4,9 +4,11 @@ Date: Fri, 25 Dec 2026 16:00:00 -0700
 Subject: [PATCH] squeeze: reclaim most of an app's memory once it is hidden
 
 An app that is not drawn keeps its memory until the machine runs short.
-Ask the kernel to reclaim 70% of it (memory.reclaim of the app's systemd
-scope) 10 s after it was last drawn, in small steps on a thread, and stop
-when it is drawn again. An app that grows back while hidden is squeezed
+Ask the kernel to reclaim 70% of its data (memory.reclaim of the app's
+systemd scope) 10 s after it was last drawn, in small steps on a thread,
+and stop when it is drawn again. Only data that can go to compressed swap
+is asked for and counted: program code is slow to read back, and pinned
+GPU buffers cannot go. An app that grows back while hidden is squeezed
 again after 1, 2, 4... minutes. The app keeps running. Nothing happens
 while half of the memory is available. LABWC_SQUEEZE_HIDDEN_MS sets the
 time; 0 turns it off.
@@ -17,8 +19,8 @@ Assisted-by: LLM
  include/view.h             |   4 +
  src/common/scene-helpers.c |   2 +
  src/meson.build            |   1 +
- src/squeeze.c              | 385 +++++++++++++++++++++++++++++++++++++++++++++
- 5 files changed, 405 insertions(+)
+ src/squeeze.c              | 406 +++++++++++++++++++++++++++++++++++++++++++++
+ 5 files changed, 426 insertions(+)
 
 diff --git a/include/squeeze.h b/include/squeeze.h
 new file mode 100644
@@ -88,10 +90,10 @@ index 95a3616..6700898 100644
    'view.c',
 diff --git a/src/squeeze.c b/src/squeeze.c
 new file mode 100644
-index 0000000..e3ec03a
+index 0000000..d8b5f0d
 --- /dev/null
 +++ b/src/squeeze.c
-@@ -0,0 +1,385 @@
+@@ -0,0 +1,406 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * An app that is no longer drawn keeps its memory until the whole machine runs
@@ -103,9 +105,17 @@ index 0000000..e3ec03a
 + * the whole: asking for everything at once also takes the pages the app is
 + * using, and its sound breaks. It stops when the app is drawn again.
 + *
++ * Only the app's data goes (swappiness=max), to compressed swap. Its program code
++ * would have to be read back from storage, and the app waits for that when it
++ * returns; the kernel can drop it at any time and counts it as available.
++ *
 + * An app still busy takes memory back, most of all one that has just started. So
 + * a hidden app that has grown back is squeezed again after 1, 2, 4... minutes,
 + * and left alone after about an hour.
++ *
++ * Goal and growth are measured in data that can go. Program files and pinned GPU
++ * buffers cannot; counted in, they make it push the same busy pages out again
++ * and again.
 + *
 + * The timer runs only while an app waits for its turn: an idle screen without
 + * hidden apps wakes nothing. LABWC_SQUEEZE_HIDDEN_MS sets the time (0: never).
@@ -295,12 +305,25 @@ index 0000000..e3ec03a
 +	return available >= total / 2;
 +}
 +
++/* The data that can go to swap: anonymous and shared, not pinned. */
 +static unsigned long long
 +scope_get_size(const char *scope)
 +{
-+	char path[600], buf[32];
-+	snprintf(path, sizeof(path), "%s/memory.current", scope);
-+	return read_file(path, buf, sizeof(buf)) ? strtoull(buf, NULL, 10) : 0;
++	char path[600], buf[4096];
++	unsigned long long inactive = 0, active = 0;
++	snprintf(path, sizeof(path), "%s/memory.stat", scope);
++	if (!read_file(path, buf, sizeof(buf))) {
++		return 0;
++	}
++	char *line = strstr(buf, "\ninactive_anon ");
++	if (line) {
++		sscanf(line, " inactive_anon %llu", &inactive);
++	}
++	line = strstr(buf, "\nactive_anon ");
++	if (line) {
++		sscanf(line, " active_anon %llu", &active);
++	}
++	return inactive + active;
 +}
 +
 +static void *
@@ -312,9 +335,9 @@ index 0000000..e3ec03a
 +	unsigned long long goal = scope_get_size(job_scope) / 100 * SQUEEZE_PERCENT;
 +	snprintf(path, sizeof(path), "%s/memory.reclaim", job_scope);
 +	int fd = open(path, O_WRONLY | O_CLOEXEC);
-+	int len = snprintf(buf, sizeof(buf), "%llu", SQUEEZE_STEP);
++	int len = snprintf(buf, sizeof(buf), "%llu swappiness=max", SQUEEZE_STEP);
 +	int refused = 0;
-+	for (unsigned long long done = 0; fd >= 0 && done < goal
++	for (unsigned long long done = 0; fd >= 0 && done + SQUEEZE_STEP <= goal
 +			&& refused < SQUEEZE_REFUSED_MAX && !job_cancel;) {
 +		if (write(fd, buf, len) == len) {
 +			done += SQUEEZE_STEP;

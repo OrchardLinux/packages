@@ -32,7 +32,7 @@ enum { FRONT, APP, WINDOW2, NR_VIEWS };
 static uint64_t clock_msec, timer_at;
 static int nr_jobs;
 static void *(*job)(void *);
-static unsigned long long size[NR_VIEWS]; /* of the app at pid 100 + i */
+static unsigned long long size[NR_VIEWS]; /* data of the app at pid 100 + i */
 static int writes[NR_VIEWS];
 static bool refuse, plentiful, foreign;
 static void (*during_pause)(void);
@@ -130,7 +130,7 @@ static int fake_open(const char *path, int flags)
     char file[32];
     assert(sscanf(path, "/sys/fs/cgroup/user.slice/app.slice/app-%d.scope/%31s",
         &i, file) == 2);
-    if (!strcmp(file, "memory.current")) return 20 + i;
+    if (!strcmp(file, "memory.stat")) return 20 + i;
     assert(!strcmp(file, "memory.reclaim"));
     return 30 + i;
 }
@@ -143,11 +143,16 @@ static ssize_t fake_read(int fd, void *buf, size_t len)
         return snprintf(buf, len, foreign ? "0::/user.slice/session.slice/x.scope\n"
             : "0::/user.slice/app.slice/app-%d.scope/inner\n", fd - 10);
     }
-    return snprintf(buf, len, "%llu\n", size[fd - 20]);
+    /* Files and pinned GPU buffers, which cannot go, are most of it. */
+    return snprintf(buf, len, "anon 7\nfile 900000000\nshmem 500000000\n"
+        "inactive_anon %llu\nactive_anon %llu\ninactive_file 400000000\n"
+        "unevictable 500000000\n", size[fd - 20] / 4 * 3, size[fd - 20] / 4);
 }
 static ssize_t fake_write(int fd, const void *buf, size_t len)
 {
     assert(fd >= 30 && atoll(buf) == 8 * MIB);
+    /* The app's data alone: its code is slow to read back. */
+    assert(strstr(buf, " swappiness=max"));
     writes[fd - 30]++;
     if (refuse) return -1;
     size[fd - 30] -= 8 * MIB;
@@ -223,11 +228,17 @@ int main(void)
     run(9);
     assert(nr_jobs == 0);
     run(11);
-    assert(nr_jobs == 1 && writes[APP] == 18 && size[APP] == 56 * MIB);
+    assert(nr_jobs == 1 && writes[APP] == 17 && size[APP] == 64 * MIB);
     assert(writes[FRONT] == 0);
     /* It stayed small: nothing more to do. */
     run(3 * 3600);
     assert(nr_jobs == 1);
+
+    /* Next to no data left to take: nothing is asked for. */
+    reset();
+    size[APP] = 9 * MIB;
+    run(3 * 3600);
+    assert(writes[APP] == 0);
 
     /* Grown back each time: again after a minute, 7 times in all, and then
      * no timer is left to wake an idle screen. */
