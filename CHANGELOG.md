@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 1:0.20.2-35
+
+- Apps matched by a maximize-on-first-map window rule receive their maximized
+  size on the first configure instead of opening at a windowed size and
+  resizing a frame later. Rules with a title filter, UnMaximize overrides, and
+  child dialogs keep their own size.
+
 ### mesa 1:27.0.0.16-2, mesa-dev 1:27.0.0.16.233818.gf53b4fc9ccf-2
 
 - The desktop draws on the PowerVR GPU again on devices where it had fallen
