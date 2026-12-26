@@ -12,6 +12,15 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### x264 3:0.165.r3222.b35605a-3
+
+- H.264 video recording works on ARMv7 tablets (for example the camera app
+  on the iPad 4): x264's startup timing probe read PMUSERENR, which raised
+  SIGILL on cores where the PMU is not accessible from user mode, so x264 and
+  `ffmpeg -c:v libx264` died before encoding anything. The probe is guarded
+  now and leaves its optional fast-NEON-MRC hint off; NEON assembly still
+  runs. Replaces Arch Linux ARM's x264 on armv7h.
+
 ### linux-orchard-dev-generic-armv7 20261228.1108-1, linux-orchard-generic-armv7 (new)
 
 - The Fire TV Stick 2nd generation and the Galaxy S5 get kernel updates. Their

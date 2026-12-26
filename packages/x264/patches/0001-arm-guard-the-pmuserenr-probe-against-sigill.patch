@@ -1,0 +1,76 @@
+From ba880aa2ff3046f761227f7fe0acc4c94b6c3219 Mon Sep 17 00:00:00 2001
+From: Josh Pavlovich <joshpavlovich@gmail.com>
+Date: Sat, 26 Dec 2026 14:24:41 -0600
+Subject: [PATCH] arm: Guard the PMUSERENR probe against SIGILL
+
+x264_cpu_detect() calls x264_cpu_fast_neon_mrc_test() unconditionally on
+ARM Linux (it was only skipped for __MACH__ and _WIN32).  The probe starts
+with
+
+    mrc p15, 0, r0, c9, c14, 0
+
+which reads PMUSERENR.  That instruction is undefined at EL0 when the
+core has no ARM PMU or the kernel has not enabled user access to it, and
+raises SIGILL.  On an Apple A6X (iPad 4, Swift core) running Linux, the
+process dies before encoding anything: even `x264 --version` terminates
+with SIGILL (ILL_ILLOPC at that instruction), and `ffmpeg -c:v libx264`
+crashes the same way.  Other ARMv7 Linux systems that leave PMUSERENR
+unreadable from user mode are affected too.
+
+Wrap the call in the SIGILL/sigsetjmp trap x264 already uses for its NEON
+and AltiVec presence tests, and compile that helper whenever the ARM fast
+MRC test is built, including the getauxval path.  When the probe traps,
+X264_CPU_FAST_NEON_MRC is simply left unset; all NEON assembly still
+runs, only the fast-MRC scheduling hint is lost.
+
+Tested on the iPad 4 (armv7l, Linux 7.4): before the change x264
+--version and libx264 encodes died with SIGILL; with the change x264
+--version, checkasm8/checkasm10 and libx264 encoding succeed.
+
+Signed-off-by: Josh Pavlovich <joshpavlovich@gmail.com>
+---
+ common/cpu.c | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/common/cpu.c b/common/cpu.c
+index 73900db..11c4a81 100644
+--- a/common/cpu.c
++++ b/common/cpu.c
+@@ -123,7 +123,11 @@ static unsigned long x264_getauxval( unsigned long type )
+ #endif
+ }
+ 
+-#if ((HAVE_ALTIVEC && SYS_LINUX) || (HAVE_ARMV6 && !HAVE_NEON)) && !(HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO)
++/* The NEON and AltiVec presence tests only need the SIGILL trap when
++ * getauxval is unavailable, but the ARM fast NEON MRC test below always needs
++ * it: reading PMUSERENR raises SIGILL on cores without an accessible PMU. */
++#if ((HAVE_ALTIVEC && SYS_LINUX) || (HAVE_ARMV6 && !HAVE_NEON)) && !(HAVE_GETAUXVAL || HAVE_ELF_AUX_INFO) \
++    || (HAVE_ARMV6 && !defined(__MACH__) && !defined(_WIN32))
+ #include <signal.h>
+ #include <setjmp.h>
+ static sigjmp_buf jmpbuf;
+@@ -455,7 +459,20 @@ uint32_t x264_cpu_detect( void )
+     // Don't test this on Windows; performance counters are readable, but
+     // the PMNC is not readable.
+ #if !defined(__MACH__) && !defined(_WIN32)
+-    flags |= x264_cpu_fast_neon_mrc_test() ? X264_CPU_FAST_NEON_MRC : 0;
++    // Reading PMUSERENR can raise SIGILL where the PMU is absent or not
++    // available to user mode (Apple's Swift cores among them); catch it and
++    // simply leave the fast NEON MRC flag off.
++    {
++        static void (* oldsig)( int );
++        oldsig = signal( SIGILL, sigill_handler );
++        if( !sigsetjmp( jmpbuf, 1 ) )
++        {
++            canjump = 1;
++            flags |= x264_cpu_fast_neon_mrc_test() ? X264_CPU_FAST_NEON_MRC : 0;
++            canjump = 0;
++        }
++        signal( SIGILL, oldsig );
++    }
+ #endif
+     // TODO: write dual issue test? currently it's A8 (dual issue) vs. A9 (fast mrc)
+     return flags;
+-- 
+2.56.1
+
