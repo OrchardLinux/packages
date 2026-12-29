@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# The installed package, without a screen: it draws its home screen into a
+# picture, its terminal came with it, and installing it enabled no service.
+set -euo pipefail
+command -v ara >/dev/null
+test -f /usr/share/wayland-sessions/pshell.desktop
+test ! -e /etc/systemd/system/display-manager.service
+home=$(mktemp -d)
+env -u WAYLAND_DISPLAY -u XDG_STATE_HOME HOME="$home" \
+  pshell --skip-setup --size 1080x2400 --picture "$home/home.png"
+test -s "$home/home.png"
+rm -r "$home"

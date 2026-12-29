@@ -22,6 +22,20 @@ to `main` publishes every changed version at once, so when merging, rename
   1.6 seconds instead of 3.7, with a third less processor time. The first
   start after an update takes about 1.6 seconds longer than before.
 
+### arara 26.12.10-1 (new)
+
+- Arara, a GPU-accelerated terminal emulator. `pacman -S arara`; the command is
+  `ara`. The default terminal stays as it is.
+
+### pshell 26.12.8-1 (new)
+
+- pShell, a shell for phones and tablets with its own home screen, lock screen,
+  keyboard and apps, with Arara as its terminal. `pacman -S pshell` adds a
+  login session and switches nothing; its
+  [install guide](https://github.com/apexsur/pShell/blob/main/docs/install.md)
+  says how to start it at boot and how to go back. On armv7h it draws without
+  the graphics chip.
+
 ### cellular-intel-dev 0.1.0.120.gcb41c5cc3bd-1 (new)
 
 - On aarch64, `cellular-intel-dev` is available in `[orchard-edge]`.
