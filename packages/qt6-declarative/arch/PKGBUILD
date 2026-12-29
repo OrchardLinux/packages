@@ -8,8 +8,10 @@
 # each flick, flicks in a row build speed, content dragged past an edge
 # stretches with growing resistance and springs back. Touches and clicks that
 # reach a window more than 0.5 s late (it hung) are dropped, not replayed
-# (../patches/0002). Qt's private classes
-# keep their layout, so modules built against Arch's package still load.
+# (../patches/0002). QML an app loads through its own URL scheme (Quickshell's
+# qs:) is kept compiled on disk like local files (../patches/0003). Qt's
+# private classes keep their layout, so modules built against Arch's package
+# still load.
 #
 # QtQuick uses Qt's private API: it must be qt6-base's exact version. The
 # depends pin says so, so pacman refuses a qt6-base update that this package
@@ -21,7 +23,7 @@
 pkgname=qt6-declarative
 epoch=1
 pkgver=6.12.1
-pkgrel=2
+pkgrel=3
 arch=(aarch64 armv7h)
 url='https://www.qt.io'
 license=(GPL-3.0-only
@@ -45,10 +47,12 @@ groups=(qt6)
 _pkgfn=qtdeclarative-everywhere-src-$pkgver
 source=(https://download.qt.io/official_releases/qt/${pkgver%.*}/$pkgver/submodules/$_pkgfn.tar.xz
         0001-flickable-touch-flicks-as-on-a-tablet.patch
-        0002-no-replay-of-old-touches.patch)
+        0002-no-replay-of-old-touches.patch
+        0003-disk-cache-for-application-url-schemes.patch)
 sha256sums=('91853e52d7ba958bfd85ea46b5efcf4a3b28b02e7bcd0e7c97a7b797ed6d1ecc'
             '59cf146a41a39ae4a4157f8bc857b933a91ff265d3c6271509e5347fdbddb9b8'
-            '5cfd3fbee77bceecc44c95833373e7f43f1e53fb2bba5002186a5067ac2871b8')
+            '5cfd3fbee77bceecc44c95833373e7f43f1e53fb2bba5002186a5067ac2871b8'
+            'c0a6a0ac36ac338a21f51c960407f67579d6649f4716283b10137909cc0a83bc')
 
 prepare() {
   cd $_pkgfn

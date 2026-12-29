@@ -12,6 +12,16 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### qt6-declarative 1:6.12.1-3
+
+- The desktop comes up sooner. Qt compiled most of the shell's interface again
+  at every start, because it kept only files with a `file:` address compiled
+  on disk and Quickshell loads the shell through its own `qs:` addresses. Now
+  those are kept too, checked against the file's content, so a changed file is
+  compiled again. On an iPad mini 2 a second copy of the shell was ready after
+  1.6 seconds instead of 3.7, with a third less processor time. The first
+  start after an update takes about 1.6 seconds longer than before.
+
 ### cellular-intel-dev 0.1.0.120.gcb41c5cc3bd-1 (new)
 
 - On aarch64, `cellular-intel-dev` is available in `[orchard-edge]`.

@@ -1,0 +1,111 @@
+diff --git a/src/qml/common/qv4compileddata.cpp b/src/qml/common/qv4compileddata.cpp
+index e97de9b..4f724f5 100644
+--- a/src/qml/common/qv4compileddata.cpp
++++ b/src/qml/common/qv4compileddata.cpp
+@@ -119,7 +119,9 @@ QString CompilationUnit::localCacheFilePath(const QUrl &url)
+ {
+     static const QByteArray envCachePath = qgetenv("QML_DISK_CACHE_PATH");
+ 
+-    const QString localSourcePath = QQmlFile::urlToLocalFileOrQrc(url);
++    const QString localSourcePath = QQmlFile::isLocalFile(url)
++            ? QQmlFile::urlToLocalFileOrQrc(url)
++            : url.toString();
+     const QString cacheFileSuffix
+             = QFileInfo(localSourcePath + QLatin1Char('c')).completeSuffix();
+     QCryptographicHash fileNameHash(QCryptographicHash::Sha1);
+@@ -137,15 +139,15 @@ bool CompilationUnit::loadFromDisk(
+         const QUrl &url, const QDateTime &sourceTimeStamp,
+         qxp::function_ref<QByteArray() const> sourceChecksum, QString *errorString)
+ {
+-    if (!QQmlFile::isLocalFile(url)) {
+-        *errorString = QStringLiteral("File has to be a local file.");
+-        return false;
+-    }
+-
+-    const QString sourcePath = QQmlFile::urlToLocalFileOrQrc(url);
++    // Orchard: a file an application loads through its own URL scheme (Quickshell's qs:) is
++    // cached too, by its URL and checked by its content.
++    const bool local = QQmlFile::isLocalFile(url);
++    const QString sourcePath = local ? QQmlFile::urlToLocalFileOrQrc(url) : url.toString();
+     auto cacheFile = std::make_unique<CompilationUnitMapper>();
+ 
+-    const QStringList cachePaths = { sourcePath + QLatin1Char('c'), localCacheFilePath(url) };
++    const QStringList cachePaths = local
++            ? QStringList { sourcePath + QLatin1Char('c'), localCacheFilePath(url) }
++            : QStringList { localCacheFilePath(url) };
+     for (const QString &cachePath : cachePaths) {
+         Unit *mappedUnit = cacheFile->get(cachePath, sourceTimeStamp, errorString);
+         if (!mappedUnit)
+@@ -162,6 +164,11 @@ bool CompilationUnit::loadFromDisk(
+         });
+         setUnitData(mappedUnit);
+ 
++        if (!local && mappedUnit->sourceTimeStamp != -1) {
++            *errorString = QStringLiteral("Cached file has no content checksum.");
++            continue;
++        }
++
+         if (mappedUnit->sourceTimeStamp == -1) {
+             const QByteArray checksum = sourceChecksum();
+             if (checksum.size() != sizeof(mappedUnit->sourceChecksum)
+@@ -178,8 +185,8 @@ bool CompilationUnit::loadFromDisk(
+                 *errorString = QStringLiteral("QML source file index is invalid.");
+                 continue;
+             }
+-            if (sourcePath !=
+-                QQmlFile::urlToLocalFileOrQrc(stringAt(mappedUnit->sourceFileIndex))) {
++            const QString cachedSource = stringAt(mappedUnit->sourceFileIndex);
++            if (sourcePath != (local ? QQmlFile::urlToLocalFileOrQrc(cachedSource) : cachedSource)) {
+                 *errorString = QStringLiteral("QML source file has moved to a different location.");
+                 continue;
+             }
+@@ -198,11 +205,6 @@ bool CompilationUnit::saveToDisk(
+         const QUrl &unitUrl, qxp::function_ref<QByteArray() const> sourceChecksum,
+         QString *errorString) const
+ {
+-    if (!QQmlFile::isLocalFile(unitUrl)) {
+-        *errorString = QStringLiteral("File has to be a local file.");
+-        return false;
+-    }
+-
+     Unit *mutableUnit = const_cast<Unit *>(unitData());
+     const QByteArray checksum = sourceChecksum();
+     if (checksum.size() != sizeof(mutableUnit->sourceChecksum)) {
+diff --git a/src/qml/qml/qqmltypedata.cpp b/src/qml/qml/qqmltypedata.cpp
+index ec9c1e3..1758df1 100644
+--- a/src/qml/qml/qqmltypedata.cpp
++++ b/src/qml/qml/qqmltypedata.cpp
+@@ -115,23 +115,16 @@ bool QQmlTypeData::loadFromDiskCache(const QQmlRefPointer<QV4::CompiledData::Com
+             if (!loadImplicitImport())
+                 return false;
+ 
+-            // find the implicit import
+-            for (quint32 i = 0, count = m_compiledData->importCount(); i < count; ++i) {
+-                const QV4::CompiledData::Import *import = m_compiledData->importAt(i);
+-                if (m_compiledData->stringAt(import->uriIndex) == QLatin1String(".")
+-                    && import->qualifierIndex == 0
+-                    && !import->version.hasMajorVersion()
+-                    && !import->version.hasMinorVersion()) {
+-                    QList<QQmlError> errors;
+-                    auto pendingImport = std::make_shared<PendingImport>(
+-                                this, import, QQmlImports::ImportNoFlag);
+-                    pendingImport->precedence = QQmlImportInstance::Implicit;
+-                    if (!fetchQmldir(qmldirUrl, std::move(pendingImport), 1, &errors)) {
+-                        setError(errors);
+-                        return false;
+-                    }
+-                    break;
+-                }
++            // Orchard: a cached unit does not list the implicit import, so searching its imports
++            // never found it, and the types beside the file stayed unknown. Fetched as
++            // continueLoadFromIR() does.
++            auto implicitImport = std::make_shared<PendingImport>();
++            implicitImport->uri = QLatin1String(".");
++            implicitImport->version = QTypeRevision();
++            QList<QQmlError> errors;
++            if (!fetchQmldir(qmldirUrl, implicitImport, 1, &errors)) {
++                setError(errors);
++                return false;
+             }
+         }
+     }
