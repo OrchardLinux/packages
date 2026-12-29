@@ -12,12 +12,6 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
-### omarchy-a 0.6.2-3, omarchy-a-dev (pkgrel 2)
-
-- The menu's Install Package and Install AUR Package entries open their
-  package picker instead of closing at once: Omarchy A now brings `fzf`
-  along, which they need, as upstream Omarchy does (OrchardLinux/omarchy-a#541).
-
 ### cellular-mav10 0.1.2-1 (new)
 
 - Brings up the iPhone SE (Apple Mav10, MDM9625M) and iPhone 6s / 6s Plus
@@ -32,6 +26,142 @@ to `main` publishes every changed version at once, so when merging, rename
   renamed `qmi_wwan` netdevs (e.g. `wwu1i3`) from sysfs, populates
   `/etc/resolv.conf` when no nameserver is configured, and uses
   `/var/lib/cellular/activation-ticket.der` when present.
+
+### cellular-intel-dev 0.1.0.120.gcb41c5cc3bd-1 (new)
+
+- On aarch64, `cellular-intel-dev` is available in `[orchard-edge]`.
+  Select it to follow the latest packaged build from the `main` branch of
+  `BLTs-Ice/cellular`. The service keeps its settings across channel changes.
+  Devices on the stable channel keep the pinned provider.
+
+### x264 3:0.165.r3222.b35605a-3
+
+- H.264 video recording works on ARMv7 tablets (for example the camera app
+  on the iPad 4): x264's startup timing probe read PMUSERENR, which raised
+  SIGILL on cores where the PMU is not accessible from user mode, so x264 and
+  `ffmpeg -c:v libx264` died before encoding anything. The probe is guarded
+  now and leaves its optional fast-NEON-MRC hint off; NEON assembly still
+  runs. Replaces Arch Linux ARM's x264 on armv7h.
+
+### labwc 1:0.20.2-34
+
+- Re-apply layout geometry for mapped non-floating views on session unlock and
+  re-send a configure when an earlier one timed out while occluded, so a
+  maximized app rotated while locked or asleep no longer wakes at half-screen
+  landscape dimensions in portrait.
+
+### linux-orchard-dev-generic-armv7 20261228.1108-1, linux-orchard-generic-armv7 (new)
+
+- The Fire TV Stick 2nd generation and the Galaxy S5 get kernel updates. Their
+  kernel (Linux 7.4, modules, device trees and initrd) is now a package, so an
+  install puts it in as a package and every system update brings orchard's
+  newest one, which remakes the Fire TV Stick's boot image and the Galaxy S5's
+  boot entries. A system installed before keeps its kernel until it takes the
+  package once: `pacman -S --overwrite '/usr/*' linux-orchard-dev-generic-armv7`
+  (Alpine: `apk add linux-orchard-dev-generic-armv7`).
+  `linux-orchard-generic-armv7` follows orchard's releases from the first one
+  with these boards' kernel.
+
+### linux-orchard-apple-armv7 0.4.5-2, linux-orchard-dev-apple-armv7 20261228.1108-2 (Debian)
+
+- Replace the new 32-bit kernel packages above, so a Debian system has one
+  kernel package.
+
+### fix-cortex-a53-843419 1-1 (new)
+
+- Programs no longer crash or misbehave at random on devices with Cortex-A53
+  cores, first the Samsung Galaxy S6. On every update it repairs what Arch Linux
+  ARM's packages leave exposed to a fault of those cores (erratum 843419). Other
+  devices run the repaired programs as before. Omarchy A depends on it.
+
+### mesa, mesa-dev (pkgrel 3)
+
+- OpenGL ES on Arm Mali graphics chips (panfrost), first used by the Samsung
+  Galaxy S6.
+
+### cellular-intel 0.r1798102700.gd7d9fb9d5aa7-1
+
+- Calls over 2G and 3G have sound without a phone app. A call made over VoLTE
+  or Wi-Fi Calling now also reaches a phone that has only 3G or 2G, and the
+  caller hears that it rings.
+- On the iPhone 8, too, calls have sound, and VoLTE and Wi-Fi Calling are
+  available. Nobody has tested them there yet.
+- A call or a text wakes the sleeping phone. This needs a kernel with
+  OrchardLinux/linux#584.
+- While the screen is dark, calls come in over VoLTE, because Wi-Fi is off
+  during sleep. Wi-Fi Calling returns when the phone is in use again.
+- After a call over 2G, VoLTE is back within seconds. Before, it could be
+  missing for up to two minutes.
+- The service reads the modem files that an Orchard installation copies from
+  the phone's iOS. Only the activation ticket is added by hand, with
+  `sudo cellular provision FILE`. Files that were added by hand keep working.
+- Mobile data also works on networks that give out IPv6, alone or next to IPv4,
+  and when the network adds the operator's code to the access point name. No
+  network with IPv6 was at hand to test this.
+- The iPhone XR has a first profile for data and texts, without calls. Nobody
+  has tried it on a phone yet.
+- Restart the phone after this update.
+
+### cellular-intel 0.r1798542073.gcb41c5cc3bde-1
+
+- The service can start the Intel modem in the iPhone 7 and 7 Plus with a
+  kernel that exposes its PCI slot (OrchardLinux/linux#510). It keeps the
+  modem powered when the SIM is removed so it can detect the card again.
+  The 7 Plus profile still needs a hardware test.
+- A modem restart reports when powering up the slot fails. The service
+  rejects truncated provisioning records and records with trailing bytes.
+- On modems that omit the SIM's identity, the service now reads it from
+  the card to set up mobile data.
+- For VoLTE and Wi-Fi Calling, the service can read the IMS identity from
+  the SIM's ISIM application and register on equivalent home networks
+  listed by the SIM. It keeps two- and three-digit network codes distinct.
+  Roaming still blocks registration.
+- Registration handles longer lists of IMS proxies and more operator
+  authentication and routing options.
+
+### labwc 1:0.20.2-33
+
+- An app that is out of sight for 10 seconds (minimized, on another workspace
+  or behind a maximized app) gives most of its memory back, so the app in
+  front has more. It keeps running, and is moved back into memory as it is
+  used again. Nothing happens while half of the memory is free.
+  `LABWC_SQUEEZE_HIDDEN_MS` in labwc's `environment` file sets the time in
+  milliseconds; 0 turns it off.
+
+### labwc 1:0.20.2-32
+
+- Unlocking the screen no longer pops a minimized app back on top of the home
+  screen.
+
+### labwc 1:0.20.2-31
+
+- A tap that lands on a panel or the on-screen keyboard while it is being
+  redrawn or taken away no longer ends the desktop session (every open app
+  closed and the lock screen came back). This is upstream labwc's fix for
+  labwc/labwc#3821, seen on an iPhone XS and an iPhone 8.
+
+### mesa 1:27.0.0.15-2, mesa-dev (pkgrel 2)
+
+- GPU acceleration (PowerVR and Asahi Vulkan, and Zink on top of them) keeps
+  working on 64-bit tablets after `pacman -Syu` upgrades `libdisplay-info` to
+  0.4.0 (`libdisplay-info.so.4`), instead of falling back to software
+  rendering (`llvmpipe`). Both `mesa` and `mesa-dev` now depend on
+  `libdisplay-info.so`, so future soname bumps trigger a rebuild instead of
+  breaking Vulkan silently (#132).
+
+### omarchy-a 0.6.3-2, omarchy-a-dev (pkgrel 2)
+
+- On 64-bit tablets, Agents → Add account can install Claude, Codex and Grok
+  instead of stopping at "installing the CLI failed": Omarchy A now brings
+  upstream Omarchy's mise package, which the panel installs them through.
+  Upstream publishes no ARMv7 mise, so there is no change on those tablets
+  (OrchardLinux/omarchy-a#403).
+
+### omarchy-a 0.6.2-3, omarchy-a-dev (pkgrel 2)
+
+- The menu's Install Package and Install AUR Package entries open their
+  package picker instead of closing at once: Omarchy A now brings `fzf`
+  along, which they need, as upstream Omarchy does (OrchardLinux/omarchy-a#541).
 
 ### libinput 1:1.33.1-1 (new), labwc 1:0.20.2-29
 

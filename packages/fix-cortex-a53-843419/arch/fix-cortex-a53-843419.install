@@ -1,0 +1,4 @@
+# What was installed before this package; its hook does the rest.
+post_install() {
+  usr/bin/fix-cortex-a53-843419 usr opt || true
+}

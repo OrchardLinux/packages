@@ -1,0 +1,48 @@
+# The linker's workaround for Arm Cortex-A53 erratum 843419, applied to what is
+# already linked. Arch Linux ARM's packages are linked without it, so on a chip
+# with Cortex-A53 cores (up to r0p4) a program can load from a wrong address:
+# gpg crashed in 20 of 24 runs on the Samsung Galaxy S6's four, and in none
+# with the one instruction changed. The hook repairs what each pacman
+# transaction installs, the install script what was there before; an image gets
+# both while it is built. On any other CPU a repaired program runs as before.
+#
+# Nothing to fetch: the source is here, so its version is this recipe's own
+# (pkgver, raised when it changes). A 32-bit system does not have the erratum.
+
+pkgname=fix-cortex-a53-843419
+pkgver=1
+pkgrel=1
+pkgdesc='Repairs installed programs for Arm Cortex-A53 erratum 843419'
+arch=('aarch64')
+url='https://github.com/OrchardLinux/packages'
+license=('GPL-2.0-or-later')
+depends=('glibc')
+install=fix-cortex-a53-843419.install
+options=('!debug')
+source=('fix-cortex-a53-843419.c' 'test.S' 'fix-cortex-a53-843419.hook')
+sha256sums=('73eeb42a8e06d91354b9b2d56e33f082d754224cf77609b73cf918fcf1c1a961'
+            '9db7cd4ea9939c0a412b07163774c97df805d49a32de0410be59ff298475f51e'
+            '93ccf0fd02c55273ae8a1b2dff5a75835901188ec150d1826f41e10f7b5060c4')
+
+build() {
+  gcc ${CPPFLAGS} ${CFLAGS} -Wall -Wextra ${LDFLAGS} -o "${pkgname}" "${pkgname}.c"
+}
+
+check() {
+  local name flags
+  # With and without notes, whose program header the second repair takes.
+  for name in notes no-notes; do
+    flags=()
+    [[ ${name} == notes ]] || flags=(-static -nostartfiles -Wl,--build-id=none -Wl,-e,start)
+    gcc "${flags[@]}" -o "test-${name}" test.S
+    [[ $(./"${pkgname}" --check "test-${name}") == "4 test-${name}" ]]
+    ./"${pkgname}" "test-${name}"
+    ./"${pkgname}" --check "test-${name}"
+    ./"test-${name}" && return 1 || [[ $? == 42 ]]
+  done
+}
+
+package() {
+  install -Dm755 -t "${pkgdir}/usr/bin" "${pkgname}"
+  install -Dm644 -t "${pkgdir}/usr/share/libalpm/hooks" "${pkgname}.hook"
+}

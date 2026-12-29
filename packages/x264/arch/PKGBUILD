@@ -1,0 +1,71 @@
+# Orchard: x264 with ../patches, in the place of Arch's x264 on ARMv7. The
+# name is Arch's and [orchard] is listed first, so `pacman -S x264` and
+# `pacman -Syu` take this one. It keeps Arch's epoch 3 and its pkgrel is above
+# Arch Linux ARM's 0.165.r3222.b35605a-2, so the update replaces an existing
+# package.
+#
+# The patch guards x264_cpu_fast_neon_mrc_test()'s PMUSERENR read against
+# SIGILL. x264_cpu_detect() calls the probe on ARM Linux, and the read is
+# undefined at EL0 on cores without an accessible PMU, such as Apple's Swift
+# (A6X, iPad 4): x264 and ffmpeg -c:v libx264 died before encoding anything,
+# even `x264 --version`. With the guard the optional fast-NEON-MRC hint is
+# simply left off; all NEON assembly still runs. The patch is on its way
+# upstream; drop it when an x264 release has the guard.
+#
+# Based on Arch's recipe (Maintainer: Maxime Gauduin <alucryd@archlinux.org>,
+# Contributors: Ionut Biru, Bartłomiej Piotrowski, damir, Paul Mattal) and Arch
+# Linux ARM's (Kevin Mihelich: --disable-lto): the same dependencies, build
+# and files, from the pinned commit's archive instead of a git checkout.
+# ARMv7 only: the probe is in the 32-bit ARM CPU detection.
+
+pkgname=x264
+pkgver=0.165.r3222.b35605a
+pkgrel=3
+epoch=3
+pkgdesc="Open Source H264/AVC video encoder, with OrchardLinux patches"
+arch=('armv7h')
+url='https://www.videolan.org/developers/x264.html'
+license=('GPL-2.0-only')
+depends=('glibc' 'liblsmash.so')
+makedepends=('nasm')
+provides=('libx264' 'libx264.so')
+conflicts=('libx264' 'libx264-10bit' 'libx264-all')
+replaces=('libx264' 'libx264-10bit' 'libx264-all')
+_commit=b35605ace3ddf7c1a5d67a2eb553f034aef41d55
+_patches=(0001-arm-guard-the-pmuserenr-probe-against-sigill.patch)
+source=("x264-${_commit}.tar.gz::https://code.videolan.org/videolan/x264/-/archive/${_commit}/x264-${_commit}.tar.gz"
+        "${_patches[@]}")
+sha256sums=('cd71a7515b0e9a012e1ac9b1f8415bebcaf6fc97d4db32286642ac4c0fbe24f9'
+            '22b1a1cc96e3df879748f37c56217de6f67f4dd3a247f602264b16b38ab97d41')
+
+prepare() {
+  local patch
+  for patch in "${_patches[@]}"; do
+    patch --batch --fuzz=0 -d "x264-${_commit}" -p1 -i "${srcdir}/${patch}"
+  done
+}
+
+build() {
+  cd "x264-${_commit}"
+  ./configure \
+    --prefix=/usr \
+    --enable-shared \
+    --enable-pic \
+    --disable-lto \
+    --disable-avs
+  make
+}
+
+check() {
+  cd "x264-${_commit}"
+  make checkasm
+  ./checkasm8
+  ./checkasm10
+}
+
+package() {
+  make -C "x264-${_commit}" DESTDIR="${pkgdir}" BASHCOMPLETIONSDIR="/usr/share/bash-completion/completions" install-cli install-lib-shared install-bashcompletion
+  install -Dm644 "x264-${_commit}/COPYING" -t "$pkgdir/usr/share/licenses/$pkgname"
+}
+
+# vim: ts=2 sw=2 et:

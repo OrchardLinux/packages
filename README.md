@@ -21,12 +21,13 @@ packages are built for all four.
 
 | Package | aarch64 | armv7h | What |
 |---|---|---|---|
-| `mesa` | yes | yes | Mesa from [OrchardLinux/mesa](https://github.com/OrchardLinux/mesa): OpenGL through Zink or in software, the Vulkan driver for the Apple PowerVR GPUs and the asahi drivers on aarch64, OpenGL ES on the SGX543 (sgx) and software OpenGL (softpipe) on armv7h, and `gpu-probe` on both. Pinned to a commit of the fork's `main` until the fork tags its first release; then it follows releases. Replaces Arch's `mesa`. |
+| `mesa` | yes | yes | Mesa from [OrchardLinux/mesa](https://github.com/OrchardLinux/mesa): OpenGL through Zink or in software, the Vulkan driver for the Apple PowerVR GPUs and the asahi drivers and OpenGL ES on Arm Mali (panfrost) on aarch64, OpenGL ES on the SGX543 (sgx) and software OpenGL (softpipe) on armv7h, and `gpu-probe` on both. Pinned to a commit of the fork's `main` until the fork tags its first release; then it follows releases. Replaces Arch's `mesa`. |
 | `wlroots0.20` | yes | yes | Arch's wlroots 0.20 with fast rotated software compositing and a GLES2 renderer that reads shared-memory buffers in place. Replaces Arch's `wlroots0.20`. |
 | `labwc` | yes | yes | Labwc with the tablet patches: touch input fixes, bottom-edge swipe, session transitions, the overview, the glide after a finger scroll (a touchpad or a Magic Mouse) with the touch flicks' physics. Replaces Arch's `labwc`. |
 | `libinput` | yes | yes | Arch's libinput, where an Apple Magic Mouse scrolls from the finger on its surface as two fingers do on a touchpad: finger scrolling with a stop when the finger lifts (labwc glides on from it), a hold while a finger rests, natural scrolling by default, the kernel's emulated wheel dropped. Arch's `libinput-tools` installs beside it. Replaces Arch's `libinput`. |
 | `libqmi` | yes | yes | Arch's libqmi that also opens modems whose firmware lacks CTL Get Version Info (the iPhone 6's baseband), so ModemManager can use them. Replaces Arch's `libqmi`. |
-| `cellular-intel` | yes | - | [Experimental XMM7480 service](https://github.com/BLTs-Ice/cellular) for Intel A11 iPhones. Inactive on installation. Requires the IOSM transport and the phone's own signed modem files. Includes an offline diagnostic, `cellular doctor`. |
+| `x264` | - | yes | Arch Linux ARM's x264 with a guard around its PMUSERENR timing probe: on ARMv7 cores where the PMU is not accessible from user mode (the iPad 4's A6X, and any ARMv7 Linux where the read traps) the probe raised SIGILL, killing x264 and `ffmpeg -c:v libx264` before encoding — H.264 recording in the camera app. The probe now leaves its optional fast-NEON-MRC hint off; all NEON assembly still runs. Replaces ALARM's `x264` on armv7h. |
+| `cellular-intel` | yes | - | [Experimental cellular service](https://github.com/BLTs-Ice/cellular) for Intel iPhones from the iPhone 7 to the XR. See the modem profiles below. Inactive on installation. Requires the IOSM transport and the phone's own signed modem files. Includes an offline diagnostic, `cellular doctor`. |
 | `cellular-mav10` | yes | - | Apple Mav10 (iPhone SE: `n69u`, `n69`) and Mav13 (iPhone 6s / 6s Plus: `n66`, `n66m`, `n71`, `n71m`) modem helper: a C loader, Apple's activation over QMI and mobile data over `rmnet` with Apple's uplink trailer, from [Yojx21/cellular-mav10](https://github.com/Yojx21/cellular-mav10). Inactive on installation and gated to those boards. Takes the phone's own modem files from the copy an Orchard install made (`/usr/lib/firmware/apple/mav10`), else reads them read-only from iOS's volumes at each start; auto-detects renamed `qmi_wwan` netdevs, populates `/etc/resolv.conf` when unmanaged and empty, and uses `/var/lib/cellular/activation-ticket.der` when present. |
 | `wpewebkit` | yes | yes | WPE WebKit for Omaweb. Touch scrolling flicks as on a tablet: no speed limit, chained flicks build speed, a finger stops the glide. Skia skips filter work outside the damaged region on both architectures. The bindings generator handles 32-bit Perl on armv7h. The aarch64 build supports WebGPU through wgpu-native (off unless the browser switches it on). Follows WebKit's stable releases from wpewebkit.org, checked against their checksums and signatures. Replaces Arch's `wpewebkit`. |
 | `qt6-declarative` | yes | yes | Arch's Qt Quick with touch flicks as on a tablet in every Qt Quick app: no flick speed limit, a short coast after each flick, flicks in a row build speed, content dragged past an edge stretches and springs back. Touches and clicks that reach a window more than 0.5 s late (it hung) are dropped, not replayed. Qt's private classes keep their layout. Pinned to qt6-base's exact version (QtQuick uses Qt's private API) and follows Arch Linux ARM's qt6-base, checked against Qt's published checksum. Replaces Arch's `qt6-declarative`. |
@@ -42,18 +43,19 @@ packages are built for all four.
 | `ladybird` | yes | - | Ladybird from [OrchardLinux/ladybird](https://github.com/OrchardLinux/ladybird) (`orchard` branch: touch input, the on-screen keyboard, the desktop's theme colors, system-wide defaults, an ARMv8.0 baseline for the A9 and A10), laid out like upstream Omarchy's `ladybird-bin`; replaces it. Painting on the GPU is off by default: `ladybird --force-enable-features=gpu_painting` turns it on, for Mesa's PowerVR driver too. |
 | `omarchy-speedtest` | - | yes | The Network Speed Test's client (`/usr/lib/omarchy/speedtest`), from [omacom/omarchy-speedtest](https://github.com/omacom/omarchy-speedtest), which upstream Omarchy publishes for 64-bit only. Follows its releases. |
 | `yay` | yes | yes | The AUR helper Omarchy's menu runs (Install > AUR, Install > Browser and the others that build from the AUR), from [Jguer/yay](https://github.com/Jguer/yay) with the AUR's recipe. Follows its releases. Arch Linux ARM has none; upstream Omarchy publishes it for 64-bit only, and with `[orchard]` first, 64-bit tablets take ours as well: one package for every board. |
+| `fix-cortex-a53-843419` | yes | - | Repairs installed programs for erratum 843419 of Arm's Cortex-A53, which Arch Linux ARM links without the workaround for: a pacman hook does it for every package installed. The source is in the recipe. Omarchy A depends on it. |
 | `orchard-keyring` | yes | yes | The key that signs `[orchard]` and `[orchard-edge]`, for pacman's keyring (as `archlinuxarm-keyring` carries Arch Linux ARM's): installing it trusts the repositories' signatures. Omarchy A depends on it. |
 | `omarchy-a` | yes | yes | Omarchy A's own files: the touch desktop, its configuration and system defaults, from [OrchardLinux/omarchy-a](https://github.com/OrchardLinux/omarchy-a), built with its Makefile. Follows its releases; nothing is built until its first release that builds this way. Conflicts with upstream Omarchy's `omarchy`. |
 | `linux-orchard-apple-16k`, `linux-orchard-apple-4k` | yes | - | orchard's kernel, modules, the boards' device trees, initrd and hardware defaults for A9 and later (16 KiB pages) or A7 to A8X: an orchard release's platform layer, installed unchanged by a plain PKGBUILD and APKBUILD; orchard's installer installs this package. Its pacman hooks (apk: scripts and trigger) run orchard's `boot-entries`, which keeps the system's boot entries current and the previous kernel as a fallback. The two conflict. |
 | `linux-orchard-apple-armv7` | - | yes | The same for the 32-bit boards (Alpine: `armv7`). |
-| `linux-orchard-dev-apple-16k`, `-4k`, `-armv7` | yes | yes | The dev channel of the same: the platform layer of orchard's newest dev build (every component built from the mains of orchard, linux and m1n1). Each conflicts with every kernel package of its platform, so a system has exactly one: installing it switches a tablet to dev kernels, installing `linux-orchard-PLATFORM` switches it back. |
+| `linux-orchard-generic-armv7` | - | yes | The same for the 32-bit boards a plain zImage boots, of any SoC maker: the Fire TV Stick 2nd generation (MediaTek MT8127) and the Galaxy S5 (Qualcomm MSM8974). Built from the first orchard release that has their platform layer; until then their systems take the dev package below. |
+| `linux-orchard-dev-apple-16k`, `-4k`, `-armv7`, `linux-orchard-dev-generic-armv7` | yes | yes | The dev channel of the same: the platform layer of orchard's newest dev build (every component built from the mains of orchard, linux and m1n1). Each conflicts with every kernel package of its platform, so a system has exactly one: installing it switches a tablet to dev kernels, installing `linux-orchard-PLATFORM` switches it back. |
 
 ### The edge repository
 
-`[orchard-edge]` holds only the **-dev twins**: our own apps and Mesa built from their
-source's `main` (Ladybird: its `orchard` branch) instead of its releases, as
-upstream Omarchy's edge channel has `omarchy-dev`. Each follows its branch
-within about 20 minutes.
+`[orchard-edge]` holds the **-dev twins** of the packages below. They follow
+their source's `main` branch, except for Ladybird, which follows `orchard`.
+The `Follow sources` workflow checks for new commits every 20 minutes.
 
 | Package | Built from | Twin of |
 |---|---|---|
@@ -61,16 +63,17 @@ within about 20 minutes.
 | `omaweb-dev` | `main` of [OrchardLinux/omaweb](https://github.com/OrchardLinux/omaweb) | `omaweb` |
 | `omacam-dev` | `main` of [OrchardLinux/camera](https://github.com/OrchardLinux/camera) | `omacam` |
 | `omactivity-dev` | `main` of [OrchardLinux/omactivity](https://github.com/OrchardLinux/omactivity) | `omactivity` |
+| `cellular-intel-dev` | `main` of [BLTs-Ice/cellular](https://github.com/BLTs-Ice/cellular) | `cellular-intel` (aarch64 only) |
 | `mesa-dev` | `main` of [OrchardLinux/mesa](https://github.com/OrchardLinux/mesa) | `mesa` |
 | `ladybird-dev` | `orchard` of [OrchardLinux/ladybird](https://github.com/OrchardLinux/ladybird) | `ladybird` |
 
-Each is built for every architecture its package is (aarch64 and armv7h). A
-twin **provides** its package at its own version and **conflicts** with it, so
-installing it swaps the release package out and everything that depends on
-that package stays installed; installing the release package again swaps it
-back. Twins never `replace` anything: a tablet only gets one by asking for it.
-Its version is the source's newest release, the commit's number on `main`
-and its hash (`0.4.10.1191.gfa0637d0d5b`), so every new commit is an update.
+Each twin builds for the same architectures as its package. It **provides**,
+**conflicts with** and **replaces** that package. Select the twin by name
+when switching to Edge. Dependencies stay satisfied. The version combines
+a base version, the commit count on the tracked branch and its hash
+(`0.4.10.1191.gfa0637d0d5b`). Cellular starts at `0.1.0` from its Cargo
+manifest until a newer release is available.
+
 The dev kernel packages (`linux-orchard-dev-*`) stay in `[orchard]`: every
 channel uses them. `mesa-dev` builds as `mesa` does (compiler cache, time
 limit, kept local build), keeps its epoch (`1:`) and provides and conflicts
@@ -217,12 +220,19 @@ Server = https://github.com/OrchardLinux/packages/releases/download/orchard-edge
 ```
 
 ```sh
-pacman -Sy omarchy-a-dev omaweb-dev omacam-dev omactivity-dev mesa-dev ladybird-dev   # answer yes to removing each release package
+pacman -Syu omarchy-a-dev omaweb-dev omacam-dev omactivity-dev mesa-dev ladybird-dev   # answer yes to removing each release package
 ```
 
-Back to releases: `pacman -S omarchy-a omaweb omacam omactivity mesa ladybird`, then remove
-the `[orchard-edge]` entry. It is signed like `[orchard]`, with the same key
-(its unsigned release is `repo-edge-$arch`).
+On aarch64, include `cellular-intel-dev` if `cellular-intel` is installed.
+On a device already using Edge, run `pacman -Syu cellular-intel-dev` once
+to switch providers. With `[orchard]` listed first, a plain `pacman -Syu` can
+keep the stable package. Subsequent updates follow the installed twin.
+Both packages use the same service, activation ticket and settings.
+
+To return to releases, remove the `[orchard-edge]` entry and run
+`pacman -Syu omarchy-a omaweb omacam omactivity mesa ladybird`. Include
+`cellular-intel` if you installed `cellular-intel-dev`. Both repositories
+use the same signing key. The unsigned Edge release is `repo-edge-$arch`.
 
 A test tablet installed before kernel packages takes its kernel package once with
 `pacman -S --overwrite '/usr/*' linux-orchard-PLATFORM` (Alpine: `apk add linux-orchard-PLATFORM`).
@@ -294,16 +304,24 @@ first release: Mesa (OrchardLinux/mesa has no release) and folio-touch
 helpers separately. It ships no firmware, activation tickets or desktop apps.
 It provides the Rust client `/usr/bin/cellular` and the disabled
 `cellular.service` unit, which starts `/usr/lib/cellular/cellulard`.
-Python is used only on the build host.
 The service uses `/var/lib/cellular` for persistent state and `/run/cellular`
-for runtime files. This version supports the XMM7480 on Intel A11 iPhones.
+for runtime files. On Intel iPhones it supports the following modems.
+
+- **iPhone 7 and 7 Plus (XMM7360).** The service powers up the PCI slot on
+  kernels with OrchardLinux/linux#510. Supply the phone's own ICE16 files and
+  activation ticket. The 7 Plus profile (D111) still needs a hardware test.
+- **iPhone 8, 8 Plus and X (XMM7480).** An Orchard installation copies the
+  modem files from iOS. The owner adds the activation ticket.
+- **iPhone XR (XMM7560).** The profile supports data and texts. LTE data
+  has worked on Telstra and AT&T. Voice calls are not supported on the XR.
+
 The provider selects the Internet APN from `mobile-broadband-provider-info`
 using the home network reported by the SIM. IMS uses the SIM's identity
-and the operator's provisioning. On a provisioned D211 with IMS support,
-new profiles allow up to 4G and prefer Wi-Fi Calling and VoLTE. Mobile data
+and the operator's provisioning. On a provisioned iPhone 8 or 8 Plus, new
+profiles allow up to 4G and prefer Wi-Fi Calling and VoLTE. Mobile data
 starts off. VoLTE currently requires a working mobile data connection.
 Existing choices are preserved. See the [provider guide](https://github.com/BLTs-Ice/cellular/blob/main/docs/integration.md)
-for SIM PIN, PUK and phonebook controls.
+for the activation ticket, SIM PIN, PUK and phonebook controls.
 
 **orchard's kernels.** `linux-orchard-PLATFORM` has an Arch, an Alpine, a
 Debian and (64-bit platforms) a Fedora recipe that fetch an orchard release's
@@ -320,6 +338,13 @@ checksum in every recipe, which one command writes from the release's assets
 ```sh
 tools/pkgrepo orchard-release v0.4.0
 ```
+
+A kernel package for a platform no orchard release has yet is pinned to
+orchard `0` (source.json `"orchard": "0"`, its recipes' checksums all zeros,
+pkgver `0`): it is not built, and the first release that has its
+`platform-PLATFORM.tar.gz` moves it like the others. A release without that
+layer leaves it waiting; one without a platform that was released before
+fails.
 
 **orchard's dev kernels.** `linux-orchard-dev-PLATFORM` has the same recipes,
 fetching `platform-PLATFORM.tar.gz` of orchard's newest dev build (a
@@ -361,7 +386,7 @@ Nobody moves a pin by hand. When a release is published, the package that
 carries it moves on its own, and tablets get it with the next update:
 
 - an **orchard** release moves the kernel packages
-  (`linux-orchard-apple-16k`, `-4k`, `-armv7`) to that release;
+  (`linux-orchard-apple-16k`, `-4k`, `-armv7`, `linux-orchard-generic-armv7`) to that release;
 - an **orchard dev build** with a changed platform layer moves the dev kernel
   packages (`linux-orchard-dev-*`) to it;
 - an **Omarchy A** release moves the `omarchy-a` package to that release;
@@ -373,10 +398,8 @@ carries it moves on its own, and tablets get it with the next update:
   (`packages/wpewebkit/keys/`) and every patch of the recipe still applies.
   When one does not, the *Follow sources* run fails with the reason and
   nothing moves until the recipe is fixed (its PKGBUILD says how);
-- a new commit on the followed branch of a source with a -dev twin (the `main`
-  of omarchy-a, omaweb, camera and omactivity, Ladybird's `orchard`) moves that
-  twin in `[orchard-edge]`; `[orchard]` does
-  not change.
+- a new commit on a [twin's tracked branch](#the-edge-repository) updates
+  that twin in `[orchard-edge]`. The pin in `[orchard]` stays in place.
 
 How: the workflow *Follow sources* moves the pin (commit or orchard version,
 checksums, `pkgver`), commits that to `main` and starts the build, which builds

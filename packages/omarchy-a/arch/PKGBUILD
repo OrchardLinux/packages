@@ -17,8 +17,8 @@
 # versions is omarchy-a's /usr/lib/omarchy-a/package-install.
 
 pkgname=omarchy-a
-pkgver=0.6.2
-pkgrel=3
+pkgver=0.6.4
+pkgrel=1
 pkgdesc='Omarchy A: the touch desktop for Apple A-chip devices, its configuration and system defaults'
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omarchy-a'
@@ -86,6 +86,8 @@ depends=(
   iio-sensor-proxy
   xdg-desktop-portal
   xdg-desktop-portal-wlr
+  # Adwaita-dark, the theme omarchy-theme-set-gnome gives GTK 3 apps.
+  gnome-themes-extra
   feedbackd
   alsa-utils
   libpipewire
@@ -114,8 +116,21 @@ depends=(
 # 64-bit: Mesa from OrchardLinux's fork, the VA-API bridge and the firmware of
 # Asahi's AVD video decoder (avd-fw, which the A12X/A12Z's decoder loads), all
 # [orchard]'s; Omacalc and the Network Speed Test's client (/usr/lib/omarchy/speedtest)
-# from upstream Omarchy's repository, signed with its key.
-depends_aarch64=(mesa libva-v4l2-request avd-fw omarchy-keyring omacalc omarchy-speedtest)
+# from upstream Omarchy's repository, signed with its key. mise-bin is upstream
+# Omarchy's mise build: the Agents panel installs Claude, Codex and Grok through
+# it. It is 64-bit only because upstream publishes no ARMv7 mise.
+depends_aarch64=(
+  # Arch Linux ARM links without the workaround that chips with Cortex-A53
+  # cores need: its hook applies it to every package.
+  fix-cortex-a53-843419
+  mesa
+  libva-v4l2-request
+  avd-fw
+  omarchy-keyring
+  omacalc
+  omarchy-speedtest
+  mise-bin
+)
 # Upstream Omarchy publishes nothing for ARMv7: both are [orchard]'s.
 depends_armv7h=(omacalc omarchy-speedtest)
 # The keyboard (wvkbd), the cursor helper (wtype) and the power daemon
@@ -130,7 +145,7 @@ makedepends=(gcc make pkgconf patch wayland libxkbcommon pango cairo systemd-lib
 conflicts=(omarchy power-profiles-daemon)
 provides=(power-profiles-daemon)
 install=omarchy-a.install
-_commit=bef1771cbad7338d4abc453c84ed5309a6466d6b
+_commit=065140c84224b676277b706967d47652cc337733
 _omarchy=e6aec9716dbb8748e0d4e66ff927cb7b04a2e17a
 source=("omarchy-a-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz"
         "wvkbd-0.20.tar.gz::https://git.sr.ht/~proycon/wvkbd/archive/v0.20.tar.gz"
@@ -138,7 +153,7 @@ source=("omarchy-a-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz"
         "https://files.pythonhosted.org/packages/d2/fc/c0a3f4c4eaa5a22fbef91713474666e13d0ea2a69c84532579490a9f2cc8/dbus_next-0.2.3-py3-none-any.whl"
         "omarchy-${_omarchy}.tar.gz::https://github.com/omacom/omarchy/archive/${_omarchy}.tar.gz")
 # The first is omarchy-a's release (tools/pkgrepo bump writes it).
-sha256sums=('69c803b763ad7980a9879961f941ac1c2347076996521125870c0dfc4b711b2a'
+sha256sums=('ab6396767ac91d7fd0464470faaa52fc07c195f9f15b7731010db815b47b5191'
             '330e7d41e2ccf3f984af701c0d055d919cff66710dfe05ce9d77e4ae6e1adc16'
             'da91786d828b6a6e29b884bc510473939eda052658ebef87d7bdeafa6a8746f9'
             '58948f9aff9db08316734c0be2a120f6dc502124d9642f55e90ac82ffb16a18b'
