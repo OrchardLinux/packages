@@ -21,6 +21,13 @@ to `main` publishes every changed version at once, so when merging, rename
   now and leaves its optional fast-NEON-MRC hint off; NEON assembly still
   runs. Replaces Arch Linux ARM's x264 on armv7h.
 
+### labwc 1:0.20.2-34
+
+- Re-apply layout geometry for mapped non-floating views on session unlock and
+  re-send a configure when an earlier one timed out while occluded, so a
+  maximized app rotated while locked or asleep no longer wakes at half-screen
+  landscape dimensions in portrait.
+
 ### linux-orchard-dev-generic-armv7 20261228.1108-1, linux-orchard-generic-armv7 (new)
 
 - The Fire TV Stick 2nd generation and the Galaxy S5 get kernel updates. Their
@@ -72,6 +79,23 @@ to `main` publishes every changed version at once, so when merging, rename
 - The iPhone XR has a first profile for data and texts, without calls. Nobody
   has tried it on a phone yet.
 - Restart the phone after this update.
+
+### cellular-intel 0.r1798542073.gcb41c5cc3bde-1
+
+- The service can start the Intel modem in the iPhone 7 and 7 Plus with a
+  kernel that exposes its PCI slot (OrchardLinux/linux#510). It keeps the
+  modem powered when the SIM is removed so it can detect the card again.
+  The 7 Plus profile still needs a hardware test.
+- A modem restart reports when powering up the slot fails. The service
+  rejects truncated provisioning records and records with trailing bytes.
+- On modems that omit the SIM's identity, the service now reads it from
+  the card to set up mobile data.
+- For VoLTE and Wi-Fi Calling, the service can read the IMS identity from
+  the SIM's ISIM application and register on equivalent home networks
+  listed by the SIM. It keeps two- and three-digit network codes distinct.
+  Roaming still blocks registration.
+- Registration handles longer lists of IMS proxies and more operator
+  authentication and routing options.
 
 ### labwc 1:0.20.2-33
 
