@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The installed package, without a screen: it runs, installing it switched
+# nothing, and enable and disable leave the user's files as they were.
+set -euo pipefail
+[[ $(pkeys --version) == "pkeys "* ]]
+test ! -e /etc/xdg/autostart/pkeys.desktop
+home=$(mktemp -d)
+labwc=$home/.config/labwc
+mkdir -p "$labwc"
+echo '<labwc_config><onScreenKeyboard listener="omarchy-keyboard listen" /></labwc_config>' > "$labwc/rc.xml"
+echo '. /usr/share/omarchy/default/labwc/autostart' > "$labwc/autostart"
+cp -r "$labwc" "$home/before"
+run() { env -u LABWC_PID -u WAYLAND_DISPLAY -u XDG_CONFIG_HOME HOME="$home" pkeys "$1"; }
+run enable
+grep -Fq '/usr/bin/pkeys listen' "$labwc/rc.xml"
+grep -Fq '/usr/bin/pkeys session' "$labwc/autostart"
+run disable
+cmp "$labwc/rc.xml" "$home/before/rc.xml"
+cmp "$labwc/autostart" "$home/before/autostart"
+rm -r "$home"

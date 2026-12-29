@@ -36,6 +36,7 @@ packages are built for all four.
 | `omacam` | yes | yes | Camera, the camera app (live picture of the device's cameras, photos to Pictures), from [OrchardLinux/camera](https://github.com/OrchardLinux/camera), which keeps the recipe and builds it from each commit. Follows its releases. |
 | `omaweb` | yes | yes | Omaweb, the very light browser for the boards Firefox is too heavy for, from [OrchardLinux/omaweb](https://github.com/OrchardLinux/omaweb), which keeps the recipe and builds it from each commit. Follows its releases. |
 | `folio-touch` | yes | yes | Files: Folio with touch mode, from the `touch-mode` branch of [OrchardLinux/folio](https://github.com/OrchardLinux/folio), pinned to a commit until the fork tags a release newer than 0.4.0 (`v0.4.1`; its tag `a0.2.0-1` is no version tag). Provides `folio` and conflicts with upstream Omarchy's. |
+| `pkeys` | yes | yes | An on-screen keyboard for phones laid out as on an iPhone, with emoji, in English and, by its settings, Russian, French and German, from [andrew-terekhov/pkeys](https://github.com/andrew-terekhov/pkeys). Changes nothing until `pkeys enable`; `pkeys disable` brings the stock keyboard back. Follows its releases. |
 | `omafox` | yes | yes | Firefox follows the Omarchy theme. |
 | `omacalc` | - | yes | Omarchy's calculator, which upstream Omarchy publishes for 64-bit only. |
 | `qtengine` | - | yes | The Qt platform theme Omarchy paints Qt apps in the theme's colors with, from Omarchy's recipe; upstream Omarchy publishes it for 64-bit only. |
