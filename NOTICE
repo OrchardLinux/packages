@@ -43,6 +43,10 @@ packages/folio-touch: Folio, MIT; David Heinemeier Hansson and contributors, htt
   as OrchardLinux/folio's omarchy-a branch packaged it (pkgbuild/omarchy-a, Henrik Klee).
 packages/yay: yay, GPL-3.0-or-later; https://github.com/Jguer/yay.
   Recipe: the AUR's yay PKGBUILD (Maintainer: Jguer), building the pinned commit's archive.
+packages/tinyasr-dictate: tinyasr-dictate, GPL-3.0-or-later; andrew-terekhov,
+  https://github.com/andrew-terekhov/tinyasr-dictate, with tinyasr and its models, GPL-3.0-or-later with an additional
+  permission for app stores; https://github.com/dkaraush/tinyasr.
+  Recipe: andrew-terekhov.
 ci/rank-mirrors, ci/pacman-download: Henrik Klee, from omarchy-a.
 
 The armv7h build container is Arch Linux ARM's official root archive of 2026-08-05, fetched from the

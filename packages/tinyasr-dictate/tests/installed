@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The installed package, without a microphone or a screen: it runs, its models load, and installing it started and
+# chose nothing.
+set -euo pipefail
+[[ $(tinyasr-dictate --version) == "tinyasr-dictate "* ]]
+work=$(mktemp -d)
+export HOME=$work XDG_RUNTIME_DIR=$work
+unset XDG_CONFIG_HOME
+[[ $(tinyasr-dictate status) == idle ]]
+[[ $(omarchy-dictation-tinyasr stop) == idle ]]
+test ! -e "$work/.config"
+grep -Fxq 'Exec=/usr/bin/tinyasr-dictate toggle' /usr/share/applications/tinyasr-dictate.desktop
+# half a second of silence, as a WAV file: every model is read and nothing is heard
+{
+  printf 'RIFF\xa4\x3e\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\x3e\0\0\0\x7d\0\0\x02\0\x10\0data\x80\x3e\0\0'
+  head -c 16000 /dev/zero
+} > "$work/silence.wav"
+[[ $(timeout -k 2 60 tinyasr-dictate file "$work/silence.wav" 2>&1) == 'no speech heard' ]]
+rm -r "$work"
