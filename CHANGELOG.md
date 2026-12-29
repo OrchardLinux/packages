@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### cellular-intel-dev 0.1.0.120.gcb41c5cc3bd-1 (new)
+
+- On aarch64, `cellular-intel-dev` is available in `[orchard-edge]`.
+  Select it to follow the latest packaged build from the `main` branch of
+  `BLTs-Ice/cellular`. The service keeps its settings across channel changes.
+  Devices on the stable channel keep the pinned provider.
+
 ### labwc 1:0.20.2-34
 
 - Re-apply layout geometry for mapped non-floating views on session unlock and
