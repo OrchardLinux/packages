@@ -165,6 +165,14 @@ pacman -Dk
 edge=()
 ! grep -q '^\[orchard-edge\]' /etc/pacman.conf || mapfile -t edge < <(pacman -Slq orchard-edge)
 if (( ${#edge[@]} )); then
+  # Under qemu-arm (uname says armv7l there, armv8l on a CPU that runs 32-bit
+  # code itself) /proc/PID/exe names qemu, not bash, so upstream Omarchy's
+  # passwordless-sudo hook refuses the bash it runs from and aborts the swap.
+  # On a device, and on native runners, the hook runs as shipped.
+  if [[ $(uname -m) == armv7l ]]; then
+    mkdir -p /etc/pacman.d/hooks
+    ln -sf /dev/null /etc/pacman.d/hooks/05-omarchy-passwordless-revoke.hook
+  fi
   # --ask=4: yes to removing the package a twin conflicts with.
   pacman -S --noconfirm --ask=4 "${edge[@]}"
   pacman -Qk "${edge[@]}"
