@@ -35,6 +35,11 @@ to `main` publishes every changed version at once, so when merging, rename
   maximized app rotated while locked or asleep no longer wakes at half-screen
   landscape dimensions in portrait.
 
+### libva-v4l2-request 1.2.r2.cac6ece-4
+
+- HEVC videos play with hardware decoding on the A12's decoder in programs that
+  use VA-API. Decoding timed out there: the end of the data was cut off.
+
 ### linux-orchard-dev-generic-armv7 20261228.1108-1, linux-orchard-generic-armv7 (new)
 
 - The Fire TV Stick 2nd generation and the Galaxy S5 get kernel updates. Their

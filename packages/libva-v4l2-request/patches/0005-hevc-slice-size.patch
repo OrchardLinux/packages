@@ -1,0 +1,69 @@
+Pass HEVC slice sizes and offsets relative to the slice
+
+The V4L2 slice parameters give the size of the current slice and the
+offset of its data within that slice. The size left out the header and
+the offset counted from the start of the OUTPUT buffer. The avd2 decoder
+subtracts the header from the size, so it cut the end off every slice and
+timed out, and it read later slices of a picture from the wrong place.
+Fill both relative to the slice, start code included.
+
+--- a/src/codec_hevc.c
++++ b/src/codec_hevc.c
+@@ -706,19 +706,22 @@
+ 				   struct v4l2_ctrl_hevc_slice_params *params,
+ 				   const VASliceParameterBufferHEVC *slice,
+ 				   const struct hevc_slice_info *info,
+-				   uint32_t data_byte_offset)
++				   uint32_t prefix_bytes)
+ {
+ 	struct hevc_context *codec = ctx->codec_priv;
+ 	const VAPictureParameterBufferHEVC *pic = &codec->va_pic;
+ 
+ 	uint32_t header = info->header_bytes ? info->header_bytes :
+ 			  slice->slice_data_byte_offset;
+-	uint32_t payload_bytes = header <= slice->slice_data_size ?
+-				 slice->slice_data_size - header : 0;
+ 
++	/*
++	 * Both fields describe the current slice, not the OUTPUT buffer: the
++	 * size covers its start code, headers and data, and the offset counts
++	 * from its first byte.
++	 */
+ 	*params = (struct v4l2_ctrl_hevc_slice_params) {
+-		.bit_size = payload_bytes * 8,
+-		.data_byte_offset = data_byte_offset + header,
++		.bit_size = (prefix_bytes + slice->slice_data_size) * 8,
++		.data_byte_offset = prefix_bytes + header,
+ 		.num_entry_point_offsets = info->num_entries,
+ 
+ 		.nal_unit_type = info->nal_unit_type,
+@@ -850,7 +853,7 @@
+ 	struct hevc_context *codec = ctx->codec_priv;
+ 	const uint8_t *slice_data;
+ 	struct hevc_slice_info info;
+-	uint32_t data_byte_offset;
++	uint32_t prefix_bytes = 0;
+ 	VAStatus status;
+ 
+ 	if (!codec->have_pic)
+@@ -913,10 +916,9 @@
+ 		status = v4l2r_append_output(ctx, annexb_start_code, 3);
+ 		if (status != VA_STATUS_SUCCESS)
+ 			return status;
++		prefix_bytes = sizeof(annexb_start_code);
+ 	}
+ 
+-	data_byte_offset = ctx->pic.output->bytesused;
+-
+ 	status = v4l2r_append_output(ctx, slice_data, va_slice->slice_data_size);
+ 	if (status != VA_STATUS_SUCCESS)
+ 		return status;
+@@ -930,7 +932,7 @@
+ 
+ 		hevc_fill_slice_params(ctx,
+ 				       &codec->slice_params[codec->num_slice_params],
+-				       va_slice, &info, data_byte_offset);
++				       va_slice, &info, prefix_bytes);
+ 		codec->num_slice_params++;
+ 	}
+ 
