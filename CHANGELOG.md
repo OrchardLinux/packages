@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 1:0.20.2-35
+
+- Keep minimized non-floating views synced to the current output orientation via
+  bounded frame callbacks on rotation and allow overview ticks to re-measure
+  minimized cards, so task-switcher previews match the current orientation.
+
 ### qt6-declarative 1:6.12.1-3
 
 - The desktop comes up sooner. Qt compiled most of the shell's interface again
