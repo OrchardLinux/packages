@@ -18,17 +18,20 @@ to `main` publishes every changed version at once, so when merging, rename
   package picker instead of closing at once: Omarchy A now brings `fzf`
   along, which they need, as upstream Omarchy does (OrchardLinux/omarchy-a#541).
 
-### cellular-mav10 0.1.1-1 (new)
+### cellular-mav10 0.1.2-1 (new)
 
-- Brings up the iPhone SE's modem (Apple Mav10, MDM9625M): a C loader that
-  boots it over Sahara with the phone's own firmware, Apple's activation
+- Brings up the iPhone SE (Apple Mav10, MDM9625M) and iPhone 6s / 6s Plus
+  (Mav13 over MHI/PCIe: `n66`, `n66m`, `n71`, `n71m`) modems: a C loader that
+  boots them over Sahara with the phone's own firmware, Apple's activation
   over QMI where a ticket is given, and mobile data over `rmnet` with
   Apple's uplink trailer (Yojx21/cellular-mav10). Inactive on installation
-  (`/etc/cellular/enabled` starts it) and only on the iPhone SE (`n69u`,
-  `n69`). It takes the phone's files from `/usr/lib/firmware/apple/mav10`,
-  where an Orchard install copies them from iOS (also when the install erased
-  iOS), and otherwise reads them read-only from iOS's volumes at each start.
-  Uses `/var/lib/cellular/activation-ticket.der` when present.
+  (`/etc/cellular/enabled` starts it) and gated to those boards. It takes
+  the phone's files from `/usr/lib/firmware/apple/mav10`, where an Orchard
+  install copies them from iOS (also when the install erased iOS), and
+  otherwise reads them read-only from iOS's volumes at each start. Resolves
+  renamed `qmi_wwan` netdevs (e.g. `wwu1i3`) from sysfs, populates
+  `/etc/resolv.conf` when no nameserver is configured, and uses
+  `/var/lib/cellular/activation-ticket.der` when present.
 
 ### libinput 1:1.33.1-1 (new), labwc 1:0.20.2-29
 

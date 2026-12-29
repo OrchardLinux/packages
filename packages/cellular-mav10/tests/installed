@@ -47,11 +47,13 @@ trap 'rm -rf "$tmp"' EXIT
 printf 'apple,n69u\0apple,s8000\0' > "$tmp/n69u"
 printf 'apple,n69\0apple,s8003\0' > "$tmp/n69"
 printf 'apple,n71m\0apple,s8003\0' > "$tmp/n71m"
+printf 'apple,n104\0apple,t8030\0' > "$tmp/n104"
 /usr/bin/cellular-mav10 check-board --compat "$tmp/n69u"
 /usr/bin/cellular-mav10 check-board --compat "$tmp/n69"
+/usr/bin/cellular-mav10 check-board --compat "$tmp/n71m"
 # `! cmd` never stops a `set -e` script: the refusal is checked by hand.
-if /usr/bin/cellular-mav10 check-board --compat "$tmp/n71m"; then
-  echo "check-board accepted the n71m" >&2
+if /usr/bin/cellular-mav10 check-board --compat "$tmp/n104"; then
+  echo "check-board accepted the n104" >&2
   exit 1
 fi
 

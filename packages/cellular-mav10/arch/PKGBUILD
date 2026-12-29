@@ -4,9 +4,9 @@
 # (/usr/lib/firmware/apple/mav10, orchard's firmware recipe `unit` section),
 # else from iOS's volumes at each start (cellular-mav10-up).
 pkgname=cellular-mav10
-pkgver=0.1.1
+pkgver=0.1.2
 pkgrel=1
-pkgdesc='Loader and QMI/rmnet bring-up helper for Apple Mav10 (MDM9625M) modems'
+pkgdesc='Loader and QMI/rmnet bring-up helper for Apple Mav10/Mav13 modems'
 arch=('aarch64')
 url='https://github.com/Yojx21/cellular-mav10'
 license=('GPL-2.0-only')
@@ -15,7 +15,7 @@ makedepends=('gcc' 'make')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz"
         'cellular-mav10-up'
         'orchard-firmware.conf')
-sha256sums=('6085ce3f2488eef11db4c17c9843e73e04f2e2f8eddea5885edb5de44551dbc4'
+sha256sums=('c5f8563c3ffb8f9d8360048165f7c536256c99151b065ce1e3a0f94ff2f0ff8a'
             '5383adf9ff465ffb5b8d1b774436b775373bb3464ea5443d245722bdfa1fbf81'
             '78182d8da36b2bd0d980c0903c99317f5c7527ddd11efcb4be564c82d751c2a2')
 
