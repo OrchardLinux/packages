@@ -1,0 +1,10 @@
+#!/bin/sh
+# Brings the iPhone SE's modem up from the phone's own files: the copy an
+# Orchard install made from iOS (orchard's firmware recipe, its `unit`
+# section), else iOS's volumes themselves, read-only, while iOS is there.
+set -eu
+dir=${CELLULAR_MAV10_FIRMWARE:-/usr/lib/firmware/apple/mav10}
+if [ -s "$dir/bbticket.der" ]; then
+    exec /usr/bin/cellular-mav10 up --fw-dir "$dir" "$@"
+fi
+exec /usr/bin/cellular-mav10 up "$@"

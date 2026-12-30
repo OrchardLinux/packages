@@ -88,14 +88,15 @@ jobs:
           path: .ccache
           key: ${{ steps.ccache.outputs.cache-primary-key }}
       # A package's own test of itself installed (packages/NAME/tests/installed),
-      # in a fresh container of a tablet's repositories.
+      # in a fresh container of a tablet's repositories: Arch's and Fedora's.
       - name: Test it installed
-        if: matrix.base == 'arch' && hashFiles(format('packages/{0}/tests/installed', matrix.package)) != ''
+        if: (matrix.base == 'arch' || matrix.base == 'fedora') && hashFiles(format('packages/{0}/tests/installed', matrix.package)) != ''
         env:
+          BASE: ${{ matrix.base }}
           PACKAGE: ${{ matrix.package }}
           ARCH: ${{ matrix.arch }}
           LOCAL_REPO: ${{ matrix.artifacts && 'local' || '' }}
-        run: ci/test-installed "$PACKAGE" "$ARCH"
+        run: ci/test-installed "$PACKAGE" "$ARCH" "$BASE"
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.base }}-${{ matrix.arch }}-${{ matrix.package }}

@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 # Check the installed package in a fresh container. No modem, NVMe or SIM needed.
 set -euo pipefail
+# Fedora runs a program only a unit starts from /usr/libexec (SELinux: bin_t, an ordinary
+# service's domain), Arch from /usr/lib.
+. /etc/os-release
+if [[ $ID == fedora ]]; then
+  up=/usr/libexec/cellular-mav10/cellular-mav10-up
+else
+  up=/usr/lib/cellular-mav10/cellular-mav10-up
+fi
 
 test -x /usr/bin/cellular-mav10
 test ! -L /usr/bin/cellular-mav10
@@ -24,8 +32,7 @@ grep -Fxq 'ExecStart=/usr/bin/cellular-mav10 up' "$unit"
 # The install's copy of the phone's own files first, iOS's volumes otherwise.
 dropin=/usr/lib/systemd/system/cellular-mav10.service.d/orchard-firmware.conf
 grep -Fxq 'ExecStart=' "$dropin"
-grep -Fxq 'ExecStart=/usr/lib/cellular-mav10/cellular-mav10-up' "$dropin"
-up=/usr/lib/cellular-mav10/cellular-mav10-up
+grep -Fxq "ExecStart=$up" "$dropin"
 test -x "$up"
 [[ $(head -n 1 "$up") == '#!/bin/sh' ]]
 test ! -e /usr/lib/firmware/apple/mav10
