@@ -15,7 +15,7 @@ holds one recipe per base it is built for: `arch/` for Arch Linux ARM
 `armhf`; the Debian system) and `fedora/` for Fedora (rpm: `aarch64` only,
 as Fedora ended 32-bit ARM with Fedora 37; Fedora Remix). Each base has its
 own published repository. Most packages are Arch-only today; orchard's kernel
-packages are built for all four.
+packages are built for all four, and the cellular packages for Arch and Fedora.
 
 ## Packages
 
@@ -27,8 +27,8 @@ packages are built for all four.
 | `libinput` | yes | yes | Arch's libinput, where an Apple Magic Mouse scrolls from the finger on its surface as two fingers do on a touchpad: finger scrolling with a stop when the finger lifts (labwc glides on from it), a hold while a finger rests, natural scrolling by default, the kernel's emulated wheel dropped. Arch's `libinput-tools` installs beside it. Replaces Arch's `libinput`. |
 | `libqmi` | yes | yes | Arch's libqmi that also opens modems whose firmware lacks CTL Get Version Info (the iPhone 6's baseband), so ModemManager can use them. Replaces Arch's `libqmi`. |
 | `x264` | - | yes | Arch Linux ARM's x264 with a guard around its PMUSERENR timing probe: on ARMv7 cores where the PMU is not accessible from user mode (the iPad 4's A6X, and any ARMv7 Linux where the read traps) the probe raised SIGILL, killing x264 and `ffmpeg -c:v libx264` before encoding — H.264 recording in the camera app. The probe now leaves its optional fast-NEON-MRC hint off; all NEON assembly still runs. Replaces ALARM's `x264` on armv7h. |
-| `cellular-intel` | yes | - | [Experimental cellular service](https://github.com/BLTs-Ice/cellular) for Intel iPhones from the iPhone 7 to the XR. See the modem profiles below. Inactive on installation. Requires the IOSM transport and the phone's own signed modem files. Includes an offline diagnostic, `cellular doctor`. |
-| `cellular-mav10` | yes | - | Apple Mav10 (iPhone SE: `n69u`, `n69`) and Mav13 (iPhone 6s / 6s Plus: `n66`, `n66m`, `n71`, `n71m`) modem helper: a C loader, Apple's activation over QMI and mobile data over `rmnet` with Apple's uplink trailer, from [Yojx21/cellular-mav10](https://github.com/Yojx21/cellular-mav10). Inactive on installation and gated to those boards. Takes the phone's own modem files from the copy an Orchard install made (`/usr/lib/firmware/apple/mav10`), else reads them read-only from iOS's volumes at each start; auto-detects renamed `qmi_wwan` netdevs, populates `/etc/resolv.conf` when unmanaged and empty, and uses `/var/lib/cellular/activation-ticket.der` when present. |
+| `cellular-intel` | yes | - | [Experimental cellular service](https://github.com/BLTs-Ice/cellular) for Intel iPhones from the iPhone 7 to the XR. See the modem profiles below. Inactive on installation. Requires the IOSM transport and the phone's own signed modem files. Includes an offline diagnostic, `cellular doctor`. Also for Fedora Remix (rpm, aarch64). |
+| `cellular-mav10` | yes | - | Apple Mav10 (iPhone SE: `n69u`, `n69`) and Mav13 (iPhone 6s / 6s Plus: `n66`, `n66m`, `n71`, `n71m`) modem helper: a C loader, Apple's activation over QMI and mobile data over `rmnet` with Apple's uplink trailer, from [Yojx21/cellular-mav10](https://github.com/Yojx21/cellular-mav10). Inactive on installation and gated to those boards. Takes the phone's own modem files from the copy an Orchard install made (`/usr/lib/firmware/apple/mav10`), else reads them read-only from iOS's volumes at each start; auto-detects renamed `qmi_wwan` netdevs, populates `/etc/resolv.conf` when unmanaged and empty, and uses `/var/lib/cellular/activation-ticket.der` when present. Also for Fedora Remix (rpm, aarch64). |
 | `wpewebkit` | yes | yes | WPE WebKit for Omaweb. Touch scrolling flicks as on a tablet: no speed limit, chained flicks build speed, a finger stops the glide. Skia skips filter work outside the damaged region on both architectures. The bindings generator handles 32-bit Perl on armv7h. The aarch64 build supports WebGPU through wgpu-native (off unless the browser switches it on). Follows WebKit's stable releases from wpewebkit.org, checked against their checksums and signatures. Replaces Arch's `wpewebkit`. |
 | `qt6-declarative` | yes | yes | Arch's Qt Quick with touch flicks as on a tablet in every Qt Quick app: no flick speed limit, a short coast after each flick, flicks in a row build speed, content dragged past an edge stretches and springs back. Touches and clicks that reach a window more than 0.5 s late (it hung) are dropped, not replayed. QML an app loads through its own URL scheme (Quickshell's `qs:`) stays compiled on disk, as local files do. Qt's private classes keep their layout. Pinned to qt6-base's exact version (QtQuick uses Qt's private API) and follows Arch Linux ARM's qt6-base, checked against Qt's published checksum. Replaces Arch's `qt6-declarative`. |
 | `libva-v4l2-request` | yes | - | VA-API on orchard's hardware video decoders. |
@@ -272,8 +272,10 @@ packages/NAME/arch/           the Arch recipe (PKGBUILD) and its files
 packages/NAME/alpine/         the Alpine recipe (APKBUILD) and its scripts
 packages/NAME/debian/         the Debian recipe (recipe: plain shell, ci/container-build-debian) and its
                               maintainer scripts and triggers
-packages/NAME/fedora/         the Fedora recipe (recipe: plain shell, ci/container-build-fedora) and its
-                              scriptlets (pretrans.lua, preun, posttrans) and file trigger (filetriggerin)
+packages/NAME/fedora/         the Fedora recipe (recipe: plain shell, ci/container-build-fedora), its
+                              scriptlets (pretrans.lua, preun, posttrans), file trigger (filetriggerin),
+                              the files it installs, and installed: the Fedora package's own checks,
+                              run after tests/installed
 packages/NAME/tests/          tests of the patches; the recipe's check() runs them
 packages/NAME/ios/package.json  an iOS package: the source release and each .deb's checksum
 ci/                           the build container and the build, publish and install-check scripts
@@ -305,7 +307,13 @@ helpers separately. It ships no firmware, activation tickets or desktop apps.
 It provides the Rust client `/usr/bin/cellular` and the disabled
 `cellular.service` unit, which starts `/usr/lib/cellular/cellulard`.
 The service uses `/var/lib/cellular` for persistent state and `/run/cellular`
-for runtime files. On Intel iPhones it supports the following modems.
+for runtime files. Its Fedora recipe builds the same provider with Fedora's
+packages around it; there the unit starts through
+`/usr/libexec/cellular/cellulard`, which SELinux labels as a program
+(`bin_t`), so the service runs as an ordinary unconfined service, not in
+systemd's own domain. It does not depend on NetworkManager, which Fedora
+enables once it is installed: on Fedora Remix mobile data's DNS goes to
+systemd-resolved. On Intel iPhones it supports the following modems.
 
 - **iPhone 7 and 7 Plus (XMM7360).** The service powers up the PCI slot on
   kernels with OrchardLinux/linux#510. Supply the phone's own ICE16 files and
@@ -470,7 +478,7 @@ builds. A package that needs another package of the same push (WebKit on
 aarch64 needs wgpu-native) is built in a second round, against the package the
 first round built (`tools/pkgrepo plan`, `matrix2`). A package with its own
 test of itself installed (`packages/NAME/tests/installed`) runs it after its
-build, in a fresh container (`ci/test-installed`): WebKit's starts Omaweb on
+Arch or Fedora build, in a fresh container of that base (`ci/test-installed`): WebKit's starts Omaweb on
 it and logs the browser's processes and their memory.
 
 Locally, on an arm64 Linux host with Docker, or a Mac with Podman's VM:
@@ -480,6 +488,8 @@ ci/build-package arch labwc aarch64 1:0.20.2-1                    # package in o
 ci/build-package alpine linux-orchard-apple-16k aarch64 0.3.1-r0
 ci/build-package debian linux-orchard-apple-armv7 armhf 0.3.24-1
 ci/build-package fedora linux-orchard-apple-16k aarch64 0.4.0-1
+ci/build-package fedora cellular-mav10 aarch64 0.1.2-1
+ci/test-installed cellular-mav10 aarch64 fedora                   # its tests/installed, on Fedora
 python3 -m unittest discover -s tests
 ```
 

@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# The Fedora package's own checks, after tests/installed (ci/container-test-installed-fedora).
+set -euo pipefail
+# The service starts through /usr/libexec (SELinux: bin_t, an ordinary service's domain).
+dropin=/usr/lib/systemd/system/cellular.service.d/selinux.conf
+grep -Fxq 'ExecStart=' "$dropin"
+grep -Fxq 'ExecStart=/usr/libexec/cellular/cellulard' "$dropin"
+start=/usr/libexec/cellular/cellulard
+test -x "$start"
+[[ $(head -n 1 "$start") == '#!/bin/sh' ]]
+grep -Fxq 'exec /usr/lib/cellular/cellulard "$@"' "$start"
+rpm -qL cellular-intel | grep -Fxq /usr/share/licenses/cellular/LICENSE
+# The media engine's AMR codecs, which it opens at run time, and no NetworkManager.
+rpm -q --quiet opencore-amr
+if rpm -q --quiet NetworkManager; then echo "cellular-intel brought NetworkManager" >&2; exit 1; fi

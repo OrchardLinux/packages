@@ -1,0 +1,47 @@
+# The Apple Mav10/Mav13 modems' loader (Yojx21/cellular-mav10) for Fedora Remix: the program,
+# its unit and the drop-in that takes the phone's own files from an Orchard install's copy, as the
+# Arch package has them, in Fedora's places and built with Fedora's compiler flags.
+# ci/container-build-fedora builds it. Userspace only: HSIC baseband power and transport,
+# qmi_wwan and rmnet are kernel features. No firmware, activation tickets or desktop
+# applications: the phone's own modem files come from an Orchard install's copy
+# (/usr/lib/firmware/apple/mav10, orchard's firmware recipe `unit` section), else from iOS's
+# volumes at each start (cellular-mav10-up). Inactive on installation: /etc/cellular/enabled
+# and `systemctl enable cellular-mav10` start it. A release of the source is a new pkgver and
+# checksum here and in the Arch recipe.
+pkgname=cellular-mav10
+pkgver=0.1.2
+pkgrel=1
+pkgdesc='Loader and QMI/rmnet bring-up helper for Apple Mav10/Mav13 modems'
+url='https://github.com/Yojx21/cellular-mav10'
+arch="aarch64"
+license="GPL-2.0-only"
+# systemd owns the directory of the unit and of its drop-in.
+depends="glibc, systemd"
+makedepends="gcc make"
+source="$url/archive/refs/tags/v$pkgver.tar.gz"
+sha512sums="de670e2c95322aa35af0965032d392cfaeb7acdec3536cd60bf0222f951980b7fa4e5f360a903249320cd0f4fd265c071b7ca29eccb0a4dec0775202918b2722"
+
+build() {
+	cd "$pkgname-$pkgver"
+	# Fedora's flags (hardening, FORTIFY_SOURCE=3, branch protection), as every Fedora package's.
+	make CFLAGS="$(rpm --eval '%{build_cflags}')" LDFLAGS="$(rpm --eval '%{build_ldflags}')"
+}
+
+check() {
+	cd "$pkgname-$pkgver"
+	make check
+}
+
+package() {
+	cd "$srcdir/$pkgname-$pkgver"
+	# The loader, its unit and the licence (/usr/share/licenses, as Fedora's %license).
+	make DESTDIR="$pkgdir" PREFIX=/usr install
+	# No debug information in the package: ci/container-build-fedora makes no debuginfo package.
+	strip --strip-unneeded "$pkgdir/usr/bin/cellular-mav10"
+	# A program only the unit runs is in /usr/libexec on Fedora. SELinux labels it bin_t there, so
+	# systemd starts the service in the domain of every unconfined service (unconfined_service_t);
+	# in /usr/lib (lib_t) it would run in systemd's own domain, init_t.
+	install -Dm755 "$recipes/cellular-mav10-up" "$pkgdir/usr/libexec/cellular-mav10/cellular-mav10-up"
+	install -Dm644 "$recipes/orchard-firmware.conf" \
+		"$pkgdir/usr/lib/systemd/system/cellular-mav10.service.d/orchard-firmware.conf"
+}

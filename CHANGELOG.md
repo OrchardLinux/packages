@@ -12,6 +12,27 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### cellular-mav10 0.1.2-1 (Fedora, new)
+
+- The iPhone SE's (and iPhone 6s / 6s Plus) modem loader installs on Fedora
+  Remix too: `dnf install cellular-mav10`. The same program, unit and
+  fallback as the Arch package: inactive on installation
+  (`/etc/cellular/enabled` and `systemctl enable cellular-mav10` start it),
+  the phone's files from `/usr/lib/firmware/apple/mav10` when an Orchard
+  install copied them, else read-only from iOS's volumes. Built with
+  Fedora's hardening flags; its start helper is in `/usr/libexec`, so
+  SELinux runs it as an ordinary service. Removing the package stops and
+  disables the service.
+
+### cellular-intel 0.r1798542073.gcb41c5cc3bde-1 (Fedora, new)
+
+- The Intel iPhones' cellular service (iPhone 7 to XR) installs on Fedora
+  Remix too: `dnf install cellular-intel`, the same pinned provider as the
+  Arch package, built and checked by its own tools. Inactive on
+  installation. It brings no NetworkManager: on Fedora Remix mobile data's
+  DNS goes to systemd-resolved. Wi-Fi calling's lookup of the carrier's
+  gateway still asks NetworkManager, so it does not work there yet.
+
 ### cellular-mav10 0.1.2-1 (new)
 
 - Brings up the iPhone SE (Apple Mav10, MDM9625M) and iPhone 6s / 6s Plus

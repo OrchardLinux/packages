@@ -1,0 +1,5 @@
+# Removed, not upgraded: the service is stopped and its enablement removed, as the
+# systemd_preun macro of Fedora's packages does it (no percent sign here: rpm would expand it).
+if [ "$1" -eq 0 ] && [ -x /usr/lib/systemd/systemd-update-helper ]; then
+    /usr/lib/systemd/systemd-update-helper remove-system-units cellular.service || :
+fi
