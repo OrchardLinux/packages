@@ -12,6 +12,21 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### cellular-mav10 0.1.2-1 (new)
+
+- Brings up the iPhone SE (Apple Mav10, MDM9625M) and iPhone 6s / 6s Plus
+  (Mav13 over MHI/PCIe: `n66`, `n66m`, `n71`, `n71m`) modems: a C loader that
+  boots them over Sahara with the phone's own firmware, Apple's activation
+  over QMI where a ticket is given, and mobile data over `rmnet` with
+  Apple's uplink trailer (Yojx21/cellular-mav10). Inactive on installation
+  (`/etc/cellular/enabled` starts it) and gated to those boards. It takes
+  the phone's files from `/usr/lib/firmware/apple/mav10`, where an Orchard
+  install copies them from iOS (also when the install erased iOS), and
+  otherwise reads them read-only from iOS's volumes at each start. Resolves
+  renamed `qmi_wwan` netdevs (e.g. `wwu1i3`) from sysfs, populates
+  `/etc/resolv.conf` when no nameserver is configured, and uses
+  `/var/lib/cellular/activation-ticket.der` when present.
+
 ### qt6-declarative 1:6.12.1-3
 
 - The desktop comes up sooner. Qt compiled most of the shell's interface again
