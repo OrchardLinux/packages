@@ -27,6 +27,16 @@ to `main` publishes every changed version at once, so when merging, rename
   `/etc/resolv.conf` when no nameserver is configured, and uses
   `/var/lib/cellular/activation-ticket.der` when present.
 
+### qt6-declarative 1:6.12.1-3
+
+- The desktop comes up sooner. Qt compiled most of the shell's interface again
+  at every start, because it kept only files with a `file:` address compiled
+  on disk and Quickshell loads the shell through its own `qs:` addresses. Now
+  those are kept too, checked against the file's content, so a changed file is
+  compiled again. On an iPad mini 2 a second copy of the shell was ready after
+  1.6 seconds instead of 3.7, with a third less processor time. The first
+  start after an update takes about 1.6 seconds longer than before.
+
 ### cellular-intel-dev 0.1.0.120.gcb41c5cc3bd-1 (new)
 
 - On aarch64, `cellular-intel-dev` is available in `[orchard-edge]`.
@@ -49,6 +59,11 @@ to `main` publishes every changed version at once, so when merging, rename
   re-send a configure when an earlier one timed out while occluded, so a
   maximized app rotated while locked or asleep no longer wakes at half-screen
   landscape dimensions in portrait.
+
+### libva-v4l2-request 1.2.r2.cac6ece-4
+
+- HEVC videos play with hardware decoding on the A12's decoder in programs that
+  use VA-API. Decoding timed out there: the end of the data was cut off.
 
 ### linux-orchard-dev-generic-armv7 20261228.1108-1, linux-orchard-generic-armv7 (new)
 
