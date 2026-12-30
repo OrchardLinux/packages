@@ -1,8 +1,8 @@
 {
   "repository": "OrchardLinux/orchard",
-  "dev": "dev-20261229.2112",
-  "pkgver": "20261229.2112",
+  "dev": "dev-20261230.0155",
+  "pkgver": "20261230.0155",
   "asset": "platform-apple-4k.tar.gz",
-  "sha256": "a0242cd0af6d9177f6f594fa0d03421de32d310dfb1f9d551606523a56a1bd36",
-  "sha512": "6306b48d570ec3ece25960ac2291e2dda96983f066f5fa44bb22ceec5406286f0303ef8aea7d8d2455094941861ef1a3eb9990806fde9ebc5caf84ade86e1a46"
+  "sha256": "3c64b4ee3b7c40a81ff0f76550c568ebdb5c87a103672bc64b491d0375f2d614",
+  "sha512": "f998cf2e80ac9afcfebf6318563db6f3c5ccf7e9e7b74537e9b877d94e51b067a62cdc9d32983ad2d1d27a1a6d43b247a40f64550e640ae473c4deb0c05804da"
 }
