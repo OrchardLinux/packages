@@ -5,13 +5,14 @@
 # checksum when pkeys tags a release (see ../source.json).
 
 pkgname=pkeys
-_commit=86001ca1b265bb5b1c917fd8ddb52f43476f9d3f
-pkgver=0.2.1
+_commit=b132011c7c3459c38518e38bb37cc70a0590c9d1
+pkgver=0.3.0
 pkgrel=1
 pkgdesc='On-screen keyboard for phones, laid out as on an iPhone, with emoji, Esc, Ctrl and arrows'
 arch=('aarch64' 'armv7h')
 url='https://github.com/andrew-terekhov/pkeys'
-license=('AGPL-3.0-or-later')
+# The word lists are data under CC-BY-SA-4.0 (words/NOTICE.md).
+license=('AGPL-3.0-or-later' 'CC-BY-SA-4.0')
 depends=('glibc' 'libgcc' 'noto-fonts' 'noto-fonts-emoji')
 makedepends=('cargo' 'git')
 optdepends=('inter-font: the letters of an iPhone'
@@ -21,7 +22,7 @@ optdepends=('inter-font: the letters of an iPhone'
             'tinyasr-dictate: offline dictation')
 install=pkeys.install
 source=("pkeys-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('9137154a35d1bae8e30e9c78c5fa3c63128024e349591c6a3497383dc842d24c')
+sha256sums=('926a2d88a59f1c64c5443c1dfdda1fc8a199eca4d15c0631828359ecdbf76995')
 
 prepare() {
   cd "pkeys-${_commit}"
@@ -36,12 +37,14 @@ build() {
 check() {
   # No display needed.
   cd "pkeys-${_commit}"
-  cargo test --release --frozen
+  cargo test --workspace --release --frozen
 }
 
 package() {
   cd "pkeys-${_commit}"
   install -Dm755 target/release/pkeys "${pkgdir}/usr/bin/pkeys"
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/pkeys/LICENSE"
+  install -Dm644 words/NOTICE.md "${pkgdir}/usr/share/licenses/pkeys/WORDS.md"
+  install -Dm644 -t "${pkgdir}/usr/share/pkeys" words/*.words
   install -Dm644 README.md "${pkgdir}/usr/share/doc/pkeys/README.md"
 }
