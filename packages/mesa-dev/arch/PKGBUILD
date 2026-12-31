@@ -46,7 +46,7 @@ epoch=1
 # Mesa's version, the commit's number on the fork's main branch (so that a
 # newer commit is a newer package), and the commit.
 pkgver=27.0.0.16.233818.gf53b4fc9ccf
-pkgrel=1
+pkgrel=2
 pkgdesc="Mesa from the OrchardLinux fork: OpenGL through Zink or in software, the asahi drivers (OpenGL and Vulkan) for the Apple A12 GPU, the Vulkan driver for the Apple PowerVR GPUs, OpenGL ES on the SGX543 of the 32-bit boards, and the desktop's GPU probe"
 url="https://github.com/OrchardLinux/mesa"
 license=('MIT')
@@ -88,6 +88,11 @@ _configure() {
 }
 
 build() {
+	# The linker's own workaround for Cortex-A53 erratum 843419. Without it
+	# fix-cortex-a53-843419 repairs the libraries after installation, and may
+	# take the program header of the notes for it. Mesa's Vulkan drivers read
+	# their build ID through that header and refuse to start without it.
+	[[ $CARCH != aarch64 ]] || LDFLAGS+=' -Wl,--fix-cortex-a53-843419'
 	# Not arch-meson: its --auto-features=enabled turns on Mesa features this
 	# package leaves out.
 	local common=(--prefix=/usr --wrap-mode=nodownload -Db_lto=false -Dgles1=disabled

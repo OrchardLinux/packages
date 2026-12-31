@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### mesa 1:27.0.0.16-2, mesa-dev 1:27.0.0.16.233818.gf53b4fc9ccf-2
+
+- The desktop draws on the PowerVR GPU again on devices where it had fallen
+  back to software. The repair for Cortex-A53 erratum 843419 could take away
+  the build ID that the Vulkan driver needs to start. The linker now applies
+  the workaround, so nothing is left to repair. Seen on an iPod touch 6.
+
 ### cellular-mav10 0.1.2-1 (Fedora, new)
 
 - The iPhone SE's (and iPhone 6s / 6s Plus) modem loader installs on Fedora
