@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Inside a fresh Fedora container (ci/test-installed starts it): a Fedora Remix
+# system's repositories (Fedora's own and Orchard's dnf repository, as the
+# root lists it), the packages of this push it needs (/local), the built
+# package installed from /out with dnf, then its own test, and the Fedora
+# package's own checks beside its recipe (packages/NAME/fedora/installed).
+set -euo pipefail
+package=$1
+: "${ORCHARD_ARCH:?}" "${ORCHARD_SERVER_BASE:?}"
+# Orchard's repository as a Fedora Remix root has it (OrchardLinux/fedora build.py): packages signed, the
+# index not. The packages built here are not signed yet: dnf installs local files without that check.
+key=/etc/pki/rpm-gpg/RPM-GPG-KEY-orchardlinux
+install -Dm644 /repo/keys/orchardlinux-packages-rpm.asc "$key"
+printf '%s\n' '[orchard]' 'name=Orchard packages' "baseurl=$ORCHARD_SERVER_BASE/fedora-\$basearch/" \
+  'gpgcheck=1' 'repo_gpgcheck=0' "gpgkey=file://$key" > /etc/yum.repos.d/orchard.repo
+shopt -s nullglob
+local_packages=(/local/*.rpm)
+built=(/out/"$package"-[0-9]*.rpm)
+shopt -u nullglob
+(( ${#built[@]} == 1 )) || { echo "container-test-installed-fedora: ${#built[@]} packages of $package in /out" >&2; exit 1; }
+output=$(dnf -y --setopt=install_weak_deps=False install "${built[0]}" ${local_packages[@]+"${local_packages[@]}"} 2>&1) ||
+  { echo "$output" >&2; exit 1; }
+rpm -q "$package"
+bash "/repo/packages/$package/tests/installed"
+[[ ! -f /repo/packages/$package/fedora/installed ]] || bash "/repo/packages/$package/fedora/installed"

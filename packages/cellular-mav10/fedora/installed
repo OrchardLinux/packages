@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# The Fedora package's own checks, after tests/installed (ci/container-test-installed-fedora).
+set -euo pipefail
+test ! -e /usr/lib/cellular-mav10
+rpm -qL cellular-mav10 | grep -Fxq /usr/share/licenses/cellular-mav10/LICENSE

@@ -4,8 +4,9 @@
 # repo_gpgcheck=0, the key from keys/), under its own name, so that the
 # repository file each kernel package brings (/etc/yum.repos.d/orchard.repo,
 # the published repository) does not take its place, and every package of it
-# has to install from it alone; dnf refuses a package (gpgcheck) the key did
-# not sign. orchard's kernel packages conflict with each other and go one at a
+# has to install from it alone (what the others need of Fedora's own from
+# Fedora's repositories); dnf refuses a package (gpgcheck) the key did not
+# sign. orchard's kernel packages conflict with each other and go one at a
 # time; on a system the Orchard installer did not set up (no
 # /etc/orchard/boot-entry) their scriptlets and file triggers write and keep
 # nothing.
@@ -39,7 +40,16 @@ ours=() kernels=()
 for name in "${names[@]}"; do
   case $name in linux-orchard-*) kernels+=("$name") ;; *) ours+=("$name") ;; esac
 done
-(( ! ${#ours[@]} )) || "${dnf[@]}" install "${ours[@]}"
+# Packages other than the kernels depend on Fedora's own (systemd, libraries): those come from Fedora's
+# repositories, as on a Fedora Remix system, and every package of this repository from it alone.
+if (( ${#ours[@]} )); then
+  "${dnf[@]}" --repo=fedora --repo=updates install "${ours[@]}"
+  for name in "${ours[@]}"; do
+    from=$(dnf -q repoquery --installed --qf '%{from_repo}\n' "$name")
+    [[ $from == orchard-under-test ]] || { echo "$name was installed from ${from:-nowhere}, not this repository" >&2; exit 1; }
+    rpm -q --qf '%{RSAHEADER:pgpsig}\n' "$name" | grep -qi "key id [0-9a-f]*${signer: -8}\$"
+  done
+fi
 for name in "${kernels[@]}"; do
   "${dnf[@]}" install "$name"
   rpm -q "$name" >/dev/null

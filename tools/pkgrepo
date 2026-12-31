@@ -283,7 +283,9 @@ def recipe_digest(name, base='arch'):
         name = path.relative_to(directory).as_posix()
         # The Arch recipes lived in pacman/ when the published digests were recorded.
         return 'pacman/' + name.removeprefix('arch/') if name.startswith('arch/') else name
-    files = (p for p in directory.rglob('*') if p.is_file() and p.relative_to(directory).parts[0] not in skip)
+    # Nor the Fedora package's own checks (fedora/installed, ci/container-test-installed-fedora): a test too.
+    files = (p for p in directory.rglob('*') if p.is_file() and p.relative_to(directory).parts[0] not in skip
+             and p.relative_to(directory).as_posix() != 'fedora/installed')
     for name, path in sorted((relative(p), p) for p in files):
         digest.update(name.encode() + b'\0' + hashlib.sha256(path.read_bytes()).hexdigest().encode() + b'\n')
     return digest.hexdigest()
@@ -319,6 +321,11 @@ def check(_args=None):
                 fail(f'{name}: the {base} recipe is not orchard\'s {source["dev"]} at pkgver {source["pkgver"]}')
             if not built['arch']:
                 fail(f'{name}: the {base} recipe builds for none of {", ".join(BASES[base]["arches"])}')
+        # Every base's recipe builds the same release of the source.
+        versions = {base: recipe(name, base)['pkgver'] for base in bases(name)}
+        if len(set(versions.values())) > 1:
+            fail(f'{name}: its recipes build different versions: ' +
+                 ', '.join(f'{base} {version}' for base, version in versions.items()))
         if 'twin' in source:
             if bases(name) != ['arch']:
                 fail(f'{name}: a -dev twin is an Arch recipe only')

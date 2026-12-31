@@ -54,10 +54,45 @@ class Recipes(unittest.TestCase):
         self.assertEqual(pkgrepo.recipe('mesa')['arch'], ['aarch64', 'armv7h'])
         self.assertEqual(pkgrepo.recipe('omacalc')['arch'], ['armv7h'])
         self.assertEqual(pkgrepo.recipe('cellular-intel')['arch'], ['aarch64'])
+        self.assertEqual(pkgrepo.recipe('cellular-mav10')['arch'], ['aarch64'])
         self.assertEqual(pkgrepo.recipe('labwc')['arch'], ['aarch64', 'armv7h'])
         self.assertEqual(pkgrepo.recipe('wpewebkit')['arch'], ['aarch64', 'armv7h'])
         # x264's PMUSERENR probe is in the 32-bit ARM CPU detection only.
         self.assertEqual(pkgrepo.recipe('x264')['arch'], ['armv7h'])
+
+    def test_cellular_is_built_for_fedora_remix_too(self):
+        # Fedora Remix runs on every 64-bit board, the iPhone SE (Mav10) and the Intel iPhones among them.
+        for name in ('cellular-intel', 'cellular-mav10'):
+            self.assertEqual(pkgrepo.bases(name), ['arch', 'fedora'], name)
+            self.assertEqual(pkgrepo.recipe(name, 'fedora')['arch'], ['aarch64'], name)
+            self.assertEqual(pkgrepo.recipe(name, 'fedora')['version'], pkgrepo.recipe(name)['version'], name)
+            text = pkgrepo.recipe(name, 'fedora')['text']
+            # Not NetworkManager: Fedora's presets enable it beside Fedora Remix's systemd-networkd and iwd.
+            self.assertNotIn('NetworkManager', re.search(r'(?m)^depends="([^"]*)"$', text).group(1), name)
+            self.assertRegex(text, r'(?m)^depends="[^"]*\bsystemd\b', name)
+
+    def test_the_fedora_packages_own_checks_are_a_test_not_part_of_the_package(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        packages = Path(directory.name)
+        shutil.copytree(ROOT / 'packages/cellular-mav10', packages / 'cellular-mav10')
+        with mock.patch.object(pkgrepo, 'PACKAGES', packages):
+            digest = pkgrepo.recipe_digest('cellular-mav10', 'fedora')
+            (packages / 'cellular-mav10/fedora/installed').write_text('#!/usr/bin/env bash\ntrue\n')
+            self.assertEqual(pkgrepo.recipe_digest('cellular-mav10', 'fedora'), digest)
+            (packages / 'cellular-mav10/fedora/preun').write_text('true\n')
+            self.assertNotEqual(pkgrepo.recipe_digest('cellular-mav10', 'fedora'), digest)
+
+    def test_a_packages_recipes_build_one_version(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        packages = Path(directory.name)
+        shutil.copytree(ROOT / 'packages/cellular-mav10', packages / 'cellular-mav10')
+        recipe = packages / 'cellular-mav10/fedora/recipe'
+        recipe.write_text(recipe.read_text().replace('\npkgver=0.1.2\n', '\npkgver=0.1.3\n'))
+        with mock.patch.object(pkgrepo, 'PACKAGES', packages), self.assertRaises(SystemExit) as failed:
+            pkgrepo.check()
+        self.assertIn('arch 0.1.2, fedora 0.1.3', str(failed.exception))
 
     def test_x264_keeps_archs_epoch_and_outranks_alarms_pkgrel(self):
         # Arch Linux ARM has 3:0.165.r3222.b35605a-2; an epoch below 3 or a
@@ -1408,7 +1443,7 @@ class Fedora(unittest.TestCase):
                     'linux-orchard-apple-16k-0.4.0-1.aarch64.rpm', 'linux-orchard-apple-16k-0.3.24-1.aarch64.rpm']))
         self.assertEqual(output.getvalue().split(), ['linux-orchard-apple-16k-0.3.24-1.aarch64.rpm'])
 
-    def test_an_empty_repository_builds_every_kernel_package_and_verifies_it(self):
+    def test_an_empty_repository_builds_every_fedora_package_and_verifies_it(self):
         def published(arch, base='arch', repository='orchard'):
             return {} if base == 'fedora' else {name: pkgrepo.recipe(name, base)['version']
                                                  for name in pkgrepo.names(base, repository)
@@ -1420,6 +1455,7 @@ class Fedora(unittest.TestCase):
         result = dict(line.split('=', 1) for line in output.getvalue().splitlines() if not line.startswith('Recipes '))
         builds = json.loads(result['matrix'])['include'] + json.loads(result['matrix2'])['include']
         self.assertEqual(sorted((b['package'], b['arch']) for b in builds if b['base'] == 'fedora'), [
+            ('cellular-intel', 'aarch64'), ('cellular-mav10', 'aarch64'),
             ('linux-orchard-apple-16k', 'aarch64'), ('linux-orchard-apple-4k', 'aarch64'),
             ('linux-orchard-dev-apple-16k', 'aarch64'), ('linux-orchard-dev-apple-4k', 'aarch64')])
         self.assertEqual([b for b in builds if b['base'] != 'fedora'], [])

@@ -10,8 +10,23 @@
 # A recipe is plain shell, as the Debian one: pkgname, pkgver, pkgrel (rpm's
 # Version and Release), pkgdesc, url, license, arch, the dependency fields
 # depends, conflicts, obsoletes and provides (comma separated, rpm's syntax),
-# one source URL and its sha512sum, and a package() function that fills
-# $pkgdir from the unpacked source in $srcdir ($keys: this repository's keys/).
+# its sources and their checksums, and a package() function that fills
+# $pkgdir from the unpacked sources in $srcdir ($keys: this repository's keys/,
+# $recipes: the recipe's own directory, for the files beside it).
+#
+# Sources: source holds one or more, separated by spaces or lines. Each is a
+# URL, or NAME::URL to save it as NAME, or git+URL#commit=SHA (that commit,
+# fetched into $srcdir/NAME, NAME:: or the repository's name; git in
+# makedepends). sha512sums holds one checksum for each, in the same order, SKIP
+# for a git source (its commit pins it); a recipe of one source may name it
+# sha512sum instead. A download is unpacked into $srcdir, unless noextract
+# names it (then it is copied there as it is).
+#
+# A recipe that compiles also has makedepends (Fedora's packages its build
+# needs, separated by spaces) and build(), and may have prepare() and check():
+# they run in that order before package(), in $srcdir, as an unprivileged
+# user, with depends and makedepends installed. package() runs as root.
+#
 # The scriptlets beside the recipe go into the package as they are:
 # pretrans.lua (Lua, as Fedora's %pretrans are), preun, posttrans (shell) and
 # filetriggerin, the %transfiletriggerin on /usr/lib/modules,
@@ -34,22 +49,90 @@ mkdir -p "$srcdir" "$pkgdir"
 [[ $pkgver-$pkgrel == "$version" ]] || { echo "the recipe is $pkgver-$pkgrel, not $version" >&2; exit 1; }
 [[ " $arch " == *" $target "* ]] || { echo "the recipe does not build for $target" >&2; exit 1; }
 
-curl -fsSL --retry 3 --max-time 600 -o "$work/source" "$source"
-echo "$sha512sum  $work/source" | sha512sum -c - >/dev/null
-tar -xf "$work/source" -C "$srcdir"
+# What the build needs, and what the package depends on: the directories those own are not the
+# package's (below). Each dependency is one entry of the comma separated list, a version included.
+needs=()
+IFS=, read -r -a listed <<<"${depends:-}"
+for need in ${listed[@]+"${listed[@]}"}; do
+  need=${need#"${need%%[![:space:]]*}"} need=${need%"${need##*[![:space:]]}"}
+  [[ -z $need ]] || needs+=("$need")
+done
+install_packages() {
+  (( $# )) || return 0
+  output=$(dnf -y --setopt=install_weak_deps=False install "$@" 2>&1) || { echo "$output" >&2; exit 1; }
+}
+install_packages ${needs[@]+"${needs[@]}"}
+# Every path the system has now (its own packages and the package's dependencies), before the
+# build's own packages come.
+rpm -qa --qf '[%{FILENAMES}\n]' | sort -u > "$work/system"
+read -r -d '' -a made <<<"${makedepends:-}" || true
+install_packages ${made[@]+"${made[@]}"}
+
+read -r -d '' -a sources <<<"$source" || true
+read -r -d '' -a sums <<<"${sha512sums:-${sha512sum:-}}" || true
+read -r -d '' -a kept <<<"${noextract:-}" || true
+(( ${#sources[@]} )) || { echo "the recipe has no source" >&2; exit 1; }
+(( ${#sums[@]} == ${#sources[@]} )) || { echo "the recipe has ${#sources[@]} sources and ${#sums[@]} checksums" >&2; exit 1; }
+mkdir "$work/downloads"
+for i in "${!sources[@]}"; do
+  entry=${sources[i]} sum=${sums[i]} name=
+  [[ $entry != *::* ]] || name=${entry%%::*} entry=${entry#*::}
+  if [[ $entry == git+* ]]; then
+    url=${entry#git+} url=${url%%#*} commit=${entry##*#commit=}
+    [[ $entry == *"#commit="* && $commit =~ ^[0-9a-f]{40}$ ]] || { echo "$entry: a git source names its commit (#commit=SHA)" >&2; exit 1; }
+    [[ $sum == SKIP ]] || { echo "$entry: a git source's checksum is SKIP (its commit pins it)" >&2; exit 1; }
+    [[ -n $name ]] || { name=${url##*/} name=${name%.git}; }
+    git init -q "$srcdir/$name"
+    timeout -k 5 300 git -C "$srcdir/$name" fetch -q --depth=1 --no-tags "$url" "$commit"
+    git -C "$srcdir/$name" -c advice.detachedHead=false checkout -q FETCH_HEAD
+    [[ $(git -C "$srcdir/$name" rev-parse HEAD) == "$commit" ]] || { echo "$url: not commit $commit" >&2; exit 1; }
+    continue
+  fi
+  [[ -n $name ]] || { name=${entry##*/} name=${name%%\?*}; }
+  [[ $name != */* && -n $name && ! -e $work/downloads/$name ]] || { echo "$entry: no name of its own" >&2; exit 1; }
+  curl -fsSL --retry 3 --max-time 600 -o "$work/downloads/$name" "$entry"
+  echo "$sum  $work/downloads/$name" | sha512sum -c - >/dev/null || { echo "$entry: not the recipe's sha512" >&2; exit 1; }
+  if [[ " ${kept[*]-} " == *" $name "* ]]; then
+    cp "$work/downloads/$name" "$srcdir/"
+  else
+    tar -xf "$work/downloads/$name" -C "$srcdir"
+  fi
+done
+
+# prepare(), build() and check(), as makepkg runs them: an unprivileged user in $srcdir.
+if declare -F build >/dev/null; then
+  useradd --no-create-home --home-dir "$work/home" --system --shell /bin/bash builder
+  mkdir "$work/home"
+  # mktemp's directory is root's alone; the user only passes through it.
+  chmod 755 "$work"
+  chown -R builder: "$srcdir" "$work/home"
+  for step in prepare build check; do
+    declare -F "$step" >/dev/null || continue
+    # shellcheck disable=SC2016 # the recipe's shell expands them
+    runuser -u builder -- env -i PATH=/usr/bin:/usr/sbin HOME="$work/home" LANG=C.UTF-8 \
+      srcdir="$srcdir" pkgdir="$pkgdir" keys="$keys" recipes="$recipes" pkgname="$pkgname" pkgver="$pkgver" pkgrel="$pkgrel" \
+      bash -euo pipefail -c '. "$1"; cd "$srcdir"; "$2"' _ "$recipes/recipe" "$step" ||
+      { echo "the recipe's $step() failed" >&2; exit 1; }
+  done
+fi
+cd "$srcdir"
 package
 chown -R 0:0 "$pkgdir"
 
-# What the package owns: every file and link, and each directory that the
-# system's own filesystem package does not (rpm -qf in this container), so
-# that removing it leaves no empty directory of its own behind.
+# What the package owns: every file and link, and each directory that neither
+# the system's own packages nor the package's dependencies have ($work/system:
+# not the build's makedepends), so that removing it leaves no empty directory
+# of its own behind.
 files=$work/files
 {
   echo '%defattr(-,root,root,-)'
   while IFS= read -r -d '' path; do
     path=${path#"$pkgdir"}
     if [[ -d $pkgdir$path && ! -L $pkgdir$path ]]; then
-      rpm -qf "$path" >/dev/null 2>&1 || printf '%%dir "%s"\n' "$path"
+      grep -Fxq -- "$path" "$work/system" || printf '%%dir "%s"\n' "$path"
+    elif [[ $path == /usr/share/licenses/* ]]; then
+      # A licence, as Fedora's %license: installed even where documentation is not (--excludedocs).
+      printf '%%license "%s"\n' "$path"
     elif [[ $path == /etc/yum.repos.d/* ]]; then
       # A repository file is configuration, as in Fedora's fedora-repos: an owner's change is kept
       # (.rpmsave/.rpmnew), and a copy no package owned is taken over (kept as .rpmorig).

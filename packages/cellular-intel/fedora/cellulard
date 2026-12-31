@@ -1,0 +1,4 @@
+#!/bin/sh
+# The service's start on Fedora (cellular.service.d/selinux.conf): from /usr/libexec, which SELinux
+# labels bin_t, so the service runs as an unconfined service, not in systemd's own domain.
+exec /usr/lib/cellular/cellulard "$@"
