@@ -5,8 +5,8 @@
 # checksum when pkeys tags a release (see ../source.json).
 
 pkgname=pkeys
-_commit=b132011c7c3459c38518e38bb37cc70a0590c9d1
-pkgver=0.3.0
+_commit=f0468368533df6f6e8289f35360a15b648d7ff63
+pkgver=0.3.1
 pkgrel=1
 pkgdesc='On-screen keyboard for phones, laid out as on an iPhone, with emoji, Esc, Ctrl and arrows'
 arch=('aarch64' 'armv7h')
@@ -22,7 +22,7 @@ optdepends=('inter-font: the letters of an iPhone'
             'tinyasr-dictate: offline dictation')
 install=pkeys.install
 source=("pkeys-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
-sha256sums=('926a2d88a59f1c64c5443c1dfdda1fc8a199eca4d15c0631828359ecdbf76995')
+sha256sums=('d50df561bc1a3156913b9327448778af96fd1a17526bc81fe9f53f2503a718e0')
 
 prepare() {
   cd "pkeys-${_commit}"

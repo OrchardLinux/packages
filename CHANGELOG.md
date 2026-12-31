@@ -38,7 +38,7 @@ to `main` publishes every changed version at once, so when merging, rename
   now and leaves its optional fast-NEON-MRC hint off; NEON assembly still
   runs. Replaces Arch Linux ARM's x264 on armv7h.
 
-### pkeys 0.3.0-1 (new)
+### pkeys 0.3.1-1 (new)
 
 - An on-screen keyboard for phones laid out as on an iPhone, with emoji, themes
   and a dictation key. It offers words and reads swipes in English and Russian,

@@ -1,9 +1,9 @@
 {
   "repository": "andrew-terekhov/pkeys",
-  "tag": "v0.3.0",
-  "version": "0.3.0",
-  "commit": "b132011c7c3459c38518e38bb37cc70a0590c9d1",
-  "url": "https://github.com/andrew-terekhov/pkeys/archive/b132011c7c3459c38518e38bb37cc70a0590c9d1.tar.gz",
-  "sha256": "926a2d88a59f1c64c5443c1dfdda1fc8a199eca4d15c0631828359ecdbf76995",
+  "tag": "v0.3.1",
+  "version": "0.3.1",
+  "commit": "f0468368533df6f6e8289f35360a15b648d7ff63",
+  "url": "https://github.com/andrew-terekhov/pkeys/archive/f0468368533df6f6e8289f35360a15b648d7ff63.tar.gz",
+  "sha256": "d50df561bc1a3156913b9327448778af96fd1a17526bc81fe9f53f2503a718e0",
   "track": "releases"
 }
