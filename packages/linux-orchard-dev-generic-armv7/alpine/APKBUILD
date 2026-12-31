@@ -3,9 +3,9 @@
 # replaces linux-orchard-generic-armv7: the dev channel is this package.
 # `tools/pkgrepo bump` moves it to a new dev build when its layer changed.
 pkgname=linux-orchard-dev-generic-armv7
-_tag=dev-20261231.0249
+_tag=dev-20261231.0436
 _platform=generic-armv7
-pkgver=20261231.0249
+pkgver=20261231.0436
 pkgrel=0
 pkgdesc="orchard's dev Linux kernel, modules, device trees and initrd for 32-bit MediaTek MT8127 and Qualcomm MSM8974 boards"
 url="https://github.com/OrchardLinux/orchard"
@@ -33,6 +33,6 @@ package() {
 }
 
 sha512sums="
-72f68d35a301b21e65b8b0b4bf6f1ab9269a8de73a05bf7d13c49367989fd13d46aeaaef9e343477f68494c4bf43876d1423b7eeedf4a6aa011d1cfe3adfd7ef  platform-$_platform-$pkgver.tar.gz
+a9bf74c64dd8e6936e6603364207445d1911efea9bd87f69002c8cc25ebc39032c8ffbfae7d9b4fc25e3b8987c67657fafe9e5827092c1f6f4d0e3dbba047291  platform-$_platform-$pkgver.tar.gz
 47ca469dcbba17a569726363f0ff392336c679eda5d4c44602da938f17736990328f1887be6b3fa529aa64925ea53fff8edd1052b04f8a4e466c070c936b2174  $_key
 "
