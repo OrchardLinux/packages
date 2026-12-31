@@ -3,9 +3,9 @@
 # replaces linux-orchard-apple-armv7: the dev channel is this package.
 # `tools/pkgrepo bump` moves it to a new dev build when its layer changed.
 pkgname=linux-orchard-dev-apple-armv7
-_tag=dev-20261231.0436
+_tag=dev-20261231.0450
 _platform=apple-armv7
-pkgver=20261231.0436
+pkgver=20261231.0450
 pkgrel=0
 pkgdesc="orchard's dev Linux kernel, modules, device trees and initrd for Apple 32-bit SoCs (A5 to A6X)"
 url="https://github.com/OrchardLinux/orchard"
@@ -33,6 +33,6 @@ package() {
 }
 
 sha512sums="
-b2332e18585b2d451aa68080e50cae3f4444f92cf7c75ffce79fc18f331ed8673433b71df2b41ac87e7e6df15ca4617c244e3d3619db5bff01d420f7683e1195  platform-$_platform-$pkgver.tar.gz
+0aa311776c3b6a390a154d7566c6a6ea863257f132c8981696e417b5405e685b81262457441334fb098f04d7e41a52d2607ac3a7ef72091d64e96f6035805224  platform-$_platform-$pkgver.tar.gz
 47ca469dcbba17a569726363f0ff392336c679eda5d4c44602da938f17736990328f1887be6b3fa529aa64925ea53fff8edd1052b04f8a4e466c070c936b2174  $_key
 "
