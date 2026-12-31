@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### libva-v4l2-request 1.2.r2.cac6ece-5
+
+- H.264 and HEVC videos show their picture in Chrome with hardware decoding.
+  They were a green rectangle: Chrome asks for a picture's memory before it
+  is first decoded, and got memory that stayed empty.
+
 ### mesa 1:27.0.0.16-2, mesa-dev 1:27.0.0.16.233818.gf53b4fc9ccf-2
 
 - The desktop draws on the PowerVR GPU again on devices where it had fallen

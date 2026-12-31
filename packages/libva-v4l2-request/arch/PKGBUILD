@@ -15,10 +15,14 @@
 # halfway through its handoff when a context is destroyed. Patch 5 gives HEVC
 # slice sizes and offsets relative to the slice, as the A12's decoder needs.
 
+# Patch 6 shows pictures in a surface that was exported before its first
+# decode, as Chromium does with every surface: H.264 and HEVC were a green
+# rectangle in Chrome.
+
 pkgname=libva-v4l2-request
 _commit=cac6ece0e23ac1f944dd3af266680aff0c3184df
 pkgver=1.2.r2.cac6ece
-pkgrel=4
+pkgrel=5
 pkgdesc="VA-API driver for V4L2 stateless video decoders"
 url="https://xff.cz/git/libva-v4l2_request"
 license=('GPL-3.0-only')
@@ -31,13 +35,15 @@ source=('libva-v4l2_request-1.2-2-gcac6ece.tar.gz'
         '0002-hevc-entry-points.patch'
         '0003-report-decode-errors.patch'
         '0004-picture-lock.patch'
-        '0005-hevc-slice-size.patch')
+        '0005-hevc-slice-size.patch'
+        '0006-export-before-decode.patch')
 sha256sums=('da289b5af9ef4a0090cbbb860f609c5d6cbde21a5fe9845f68f52089d01fdc08'
             '471d151966ec6fe9c76258e276e73b9546eea92560504ee563dd35d400c79904'
             '572fbfcf8502229ed1443bcd115764f4315f3ae5c47facdc7daf51235bdbd08a'
             'dc469996fa98850b635ca6367e10bce1d15ecf1b918a9b1b28255df84d949dbe'
             '54ccd4a2a2f52e4c29615686babc48e439f199e78bbbce7fee6d10b926f5fa5d'
-            '6ec1221aa6c6b7afc19ec9c91dce95ab935f8321ad688925199824794feea588')
+            '6ec1221aa6c6b7afc19ec9c91dce95ab935f8321ad688925199824794feea588'
+            'c5d55007e872a8fcd4f2b707dcbcdc31c1966e3588a850e3189e342f9bdb921a')
 
 prepare() {
 	patch --batch --fuzz=0 -d "libva-v4l2_request-${_commit}" -p1 \
@@ -50,6 +56,8 @@ prepare() {
 		-i "${srcdir}/0004-picture-lock.patch"
 	patch --batch --fuzz=0 -d "libva-v4l2_request-${_commit}" -p1 \
 		-i "${srcdir}/0005-hevc-slice-size.patch"
+	patch --batch --fuzz=0 -d "libva-v4l2_request-${_commit}" -p1 \
+		-i "${srcdir}/0006-export-before-decode.patch"
 }
 
 build() {

@@ -1,0 +1,210 @@
+Show pictures in a surface that was exported before its first decode
+
+Chromium exports each surface once, when it allocates it, and shows that
+dma-buf after every decode into the surface. A surface that had not been
+decoded into got standalone backing for the export and a CAPTURE buffer
+at its first decode, so Chromium kept showing the empty backing: H.264
+and HEVC were a green rectangle in Chrome, while Firefox and mpv, which
+export after the decode, were right.
+
+Once the context decodes, such a surface now gets its CAPTURE buffer at
+the export. Before the first decode there are no CAPTURE buffers to give
+(avd2 refuses the stream's parameters once they exist), so the surfaces
+exported that early, two with Chrome 159, keep their backing and each
+picture is copied into it. Such a client does not wait for the decode
+either and the dma-buf carries no fence, so vaEndPicture() returns when
+the picture is whole.
+
+--- a/src/context.c
++++ b/src/context.c
+@@ -349,7 +349,7 @@ static void capture_keep_picture(struct v4l2r_context *ctx, unsigned int index)
+ 	struct v4l2r_surface_backing *backing;
+ 
+ 	/* With a converter the surface already reads from its own backing. */
+-	if (!surface || ctx->conv)
++	if (!surface || ctx->conv || surface->copy_out)
+ 		return;
+ 
+ 	info = v4l2r_capture_format_info(ctx);
+@@ -694,7 +694,7 @@ VAStatus v4l2r_context_bind_surface(struct v4l2r_context *ctx,
+ 	 * standalone backing from pre-decode export probing. With a
+ 	 * conversion chain the backing IS the presented storage - keep it
+ 	 * (v4l2r_surface_convert_backing replaces a mismatched one). */
+-	if (!ctx->conv)
++	if (!ctx->conv && !surface->copy_out)
+ 		v4l2r_surface_free_backing(surface);
+ 
+ 	if (starting) {
+@@ -1078,6 +1078,8 @@ VAStatus v4l2r_EndPicture(VADriverContextP va_ctx, VAContextID context_id)
+ 	if (!ctx->in_picture)
+ 		return VA_STATUS_ERROR_OPERATION_FAILED;
+ 
++	struct v4l2r_surface *target = ctx->vpp ? NULL : ctx->pic.target;
++
+ 	status = ctx->vpp ? v4l2r_vpp_end_picture(ctx) :
+ 		 ctx->codec->end_picture(ctx);
+ 
+@@ -1085,5 +1087,14 @@ VAStatus v4l2r_EndPicture(VADriverContextP va_ctx, VAContextID context_id)
+ 	ctx->pic.output = NULL;
+ 	ctx->pic.target = NULL;
+ 
++	/* Such a client does not wait, and the dma-buf carries no fence. */
++	if (status == VA_STATUS_SUCCESS && target && target->early_export) {
++		pthread_rwlock_rdlock(&drv->picture_lock);
++		if (v4l2r_surface_ready(target) == VA_STATUS_SUCCESS &&
++		    target->copy_out)
++			v4l2r_surface_copy_out(drv, target);
++		pthread_rwlock_unlock(&drv->picture_lock);
++	}
++
+ 	return status;
+ }
+--- a/src/surface.c
++++ b/src/surface.c
+@@ -20,6 +20,9 @@
+ 
+ #include <linux/videodev2.h>
+ 
++#include <linux/dma-buf.h>
++#include <poll.h>
++
+ #include <drm_fourcc.h>
+ #include <va/va_drmcommon.h>
+ 
+@@ -639,7 +642,8 @@ VAStatus v4l2r_surface_view(struct v4l2r_driver *drv,
+ 		    v4l2r_surface_convert_backing(drv, surface) !=
+ 		    VA_STATUS_SUCCESS)
+ 			return VA_STATUS_ERROR_OPERATION_FAILED;
+-	} else if (surface->ctx && surface->capture_index >= 0) {
++	} else if (surface->ctx && surface->capture_index >= 0 &&
++		   !surface->copy_out) {
+ 		return v4l2r_surface_capture_view(surface, need_maps, view);
+ 	}
+ 
+@@ -788,6 +792,98 @@ static VAStatus fill_prime_descriptor(const struct v4l2r_frame_view *view,
+ 	return VA_STATUS_SUCCESS;
+ }
+ 
++/*
++ * A client that exports a surface before its first decode (Chromium) keeps
++ * that dma-buf. Give it the CAPTURE buffer now; before the context decodes
++ * there is none, so the surface keeps its backing and gets copies.
++ */
++static void bind_before_decode(struct v4l2r_driver *drv,
++			       struct v4l2r_surface *surface)
++{
++	struct v4l2r_context *ctx = surface->ctx, *other;
++	unsigned int iter = 0, found = 0;
++
++	if (surface->capture_index >= 0 || surface->backing)
++		return;
++
++	surface->early_export = true;
++
++	if (!ctx) {
++		pthread_mutex_lock(&drv->mutex);
++		while ((other = v4l2r_handles_next(&drv->contexts, &iter, NULL))) {
++			if (other->vpp || other->video_fd < 0 || !other->codec ||
++			    other->picture_width != surface->width ||
++			    other->picture_height != surface->height)
++				continue;
++			ctx = other;
++			found++;
++		}
++		pthread_mutex_unlock(&drv->mutex);
++		if (found != 1)
++			ctx = NULL;
++	}
++
++	if (ctx && !ctx->vpp && !ctx->conv && ctx->streaming &&
++	    !ctx->in_picture &&
++	    v4l2r_context_bind_surface(ctx, surface) == VA_STATUS_SUCCESS) {
++		v4l2r_trace("bind surface 0x%08x before its first decode\n",
++			    surface->id);
++		return;
++	}
++
++	surface->copy_out = true;
++	v4l2r_trace("surface 0x%08x exported before its first decode: "
++		    "pictures will be copied\n", surface->id);
++}
++
++void v4l2r_surface_copy_out(struct v4l2r_driver *drv,
++			    struct v4l2r_surface *surface)
++{
++	struct v4l2r_surface_backing *backing = surface->backing;
++	struct v4l2r_frame_view from;
++	struct dma_buf_sync sync;
++
++	(void)drv;
++
++	if (!backing || !surface->ctx || surface->ctx->conv ||
++	    v4l2r_surface_capture_view(surface, true, &from) !=
++	    VA_STATUS_SUCCESS)
++		return;
++
++	if (from.pixelformat != backing->pixelformat ||
++	    from.nb_planes != backing->nb_planes ||
++	    from.pitch != backing->pitch || from.height > backing->height) {
++		v4l2r_log("surface 0x%08x: backing %ux%u pitch %u does not fit "
++			  "the picture %ux%u pitch %u\n", surface->id,
++			  backing->width, backing->height, backing->pitch,
++			  from.width, from.height, from.pitch);
++		return;
++	}
++
++	for (unsigned int i = 0; i < backing->nb_planes; i++) {
++		struct pollfd pfd = { .fd = backing->dmabuf_fd[i], .events = POLLOUT };
++		uint32_t size = from.plane_size[i] < backing->plane_size[i] ?
++				from.plane_size[i] : backing->plane_size[i];
++
++		if (!backing->map[i]) {
++			void *addr = mmap(NULL, backing->plane_size[i],
++					  PROT_READ | PROT_WRITE, MAP_SHARED,
++					  backing->dmabuf_fd[i], 0);
++			if (addr == MAP_FAILED)
++				return;
++			backing->map[i] = addr;
++		}
++
++		poll(&pfd, 1, 100);
++
++		sync.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE;
++		ioctl(backing->dmabuf_fd[i], DMA_BUF_IOCTL_SYNC, &sync);
++		memcpy(backing->map[i], from.map[i], size);
++		sync.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE;
++		ioctl(backing->dmabuf_fd[i], DMA_BUF_IOCTL_SYNC, &sync);
++	}
++}
++
+ VAStatus v4l2r_ExportSurfaceHandle(VADriverContextP va_ctx, VASurfaceID surface_id,
+ 				   uint32_t mem_type, uint32_t flags,
+ 				   void *descriptor)
+@@ -809,6 +905,7 @@ VAStatus v4l2r_ExportSurfaceHandle(VADriverContextP va_ctx, VASurfaceID surface_
+ 	 * conversion) to finish so a consumer that does not vaSyncSurface()
+ 	 * itself (e.g. --vo=dmabuf-wayland) cannot read a partially decoded
+ 	 * frame. No-op for unbound or already-idle surfaces. */
++	bind_before_decode(drv, surface);
+ 	status = v4l2r_client_view(drv, surface, false, &view);
+ 	if (status != VA_STATUS_SUCCESS)
+ 		return status;
+--- a/src/v4l2_request.h
++++ b/src/v4l2_request.h
+@@ -179,6 +179,8 @@ struct v4l2r_surface {
+ 	VASurfaceStatus status;
+ 	struct v4l2r_surface_backing *backing;
+ 	bool decode_error; /* remains with the picture across context teardown */
++	bool early_export; /* exported before its first decode */
++	bool copy_out; /* the client holds the backing: copy pictures into it */
+ 	/* A finished decode still needs (or is undergoing) format conversion
+ 	 * into the backing. Protected by ctx->mutex. */
+ 	bool convert_pending;
+@@ -207,6 +209,8 @@ struct v4l2r_frame_view {
+ VAStatus v4l2r_surface_view(struct v4l2r_driver *drv,
+ 			    struct v4l2r_surface *surface, bool need_maps,
+ 			    struct v4l2r_frame_view *view);
++void v4l2r_surface_copy_out(struct v4l2r_driver *drv,
++			    struct v4l2r_surface *surface);
+ VAStatus v4l2r_client_view(struct v4l2r_driver *drv,
+ 			   struct v4l2r_surface *surface, bool need_maps,
+ 			   struct v4l2r_frame_view *view);
