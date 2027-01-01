@@ -1,0 +1,1071 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alistair <alistair.reay@gmail.com>
+Date: Fri, 1 Jan 2027 18:45:00 +0000
+Subject: [PATCH] output, latch: single-pass rotation overlay, maxRenderTime, and scanoutSpareBuffers
+
+Render the rotation animation overlay in a single GL pass, add tunable
+maxRenderTime and scanoutSpareBuffers core config options, and ensure
+latch.c reschedules output frames cleanly on session unlock.
+
+Assisted-by: LLM
+---
+diff --git a/docs/labwc-config.5.scd b/docs/labwc-config.5.scd
+index 0c0ecac..0d2c8a2 100644
+--- a/docs/labwc-config.5.scd
++++ b/docs/labwc-config.5.scd
+@@ -181,12 +181,14 @@ this is for compatibility with Openbox.
+   <primarySelection>yes</primarySelection>
+   <hideCursorUntilPointerInput>no</hideCursorUntilPointerInput>
+   <releaseBuffersOnScanout>yes</releaseBuffersOnScanout>
++  <scanoutSpareBuffers>0</scanoutSpareBuffers>
+   <releaseIdleBuffers>yes</releaseIdleBuffers>
+   <rotationAnimation>yes</rotationAnimation>
+-  <rotationAnimationDuration>300</rotationAnimationDuration>
+-  <rotationAnimationSettleMs>450</rotationAnimationSettleMs>
++  <rotationAnimationDuration>220</rotationAnimationDuration>
++  <rotationAnimationSettleMs>80</rotationAnimationSettleMs>
+   <maximizedScanout>no</maximizedScanout>
+   <latchReadyBuffers>no</latchReadyBuffers>
++  <maxRenderTime>0</maxRenderTime>
+   <fullscreenBackdrop>yes</fullscreenBackdrop>
+   <promptCommand>[see details below]</promptCommand>
+   <errorCommand>[see details below]</errorCommand>
+@@ -293,6 +295,11 @@ this is for compatibility with Openbox.
+ 	which costs one slower frame. This lowers memory use on devices that
+ 	share RAM with the GPU. Default is yes.
+ 
++*<core><scanoutSpareBuffers>* [integer]
++	Keep up to 0–2 unused buffers during direct scanout for faster
++	resumption of compositing. Default is 0. With releaseIdleBuffers,
++	a value of 2 also protects the second spare during direct scanout.
++
+ *<core><releaseIdleBuffers>* [yes|no]
+ 	Free all but one of an output's spare render buffers once the output
+ 	has drawn no frame for a second. Steady drawing needs only the buffer
+@@ -310,14 +317,14 @@ this is for compatibility with Openbox.
+ 	also ends any transition in progress on reconfigure. Default is yes.
+ 
+ *<core><rotationAnimationDuration>* [integer]
+-	Nominal duration in milliseconds, clamped to 50–1000. Default is 300.
++	Nominal duration in milliseconds, clamped to 50–1000. Default is 220.
+ 	The crossfade starts after settling and takes at least 200 ms when
+ 	the configured duration is 200 ms or more.
+ 
+ *<core><rotationAnimationSettleMs>* [integer]
+ 	Maximum wait for the new layout in milliseconds, clamped to 0–1000.
+ 	GLES2 turns the snapshot alone during this wait. Two consecutive ready
+-	frames end the wait early. Use 0 to crossfade immediately. Default is 450.
++	frames end the wait early. Use 0 to crossfade immediately. Default is 80.
+ 
+ *<core><maximizedScanout>* [yes|no]
+ 	Allow a borderless maximized window (maximized on both axes with no
+@@ -330,6 +337,12 @@ this is for compatibility with Openbox.
+ 	region) stay visible. May also be toggled via the
+ 	*LABWC_MAXIMIZED_SCANOUT* environment variable. Default is no.
+ 
++*<core><maxRenderTime>* [integer]
++	Reserve this many milliseconds before the next predicted refresh
++	for painting. Range 0–100. Default 0 paints immediately. Startup
++	covers, tearing and rotation always paint immediately. Override
++	with LABWC_MAX_RENDER_TIME_MS.
++
+ *<core><latchReadyBuffers>* [yes|no]
+ 	Keep displaying each surface's previous finished buffer until a newly
+ 	committed DMA-BUF buffer's implicit write fence has signaled, using
+diff --git a/docs/rc.xml.all b/docs/rc.xml.all
+index e2c70fa..e301e46 100644
+--- a/docs/rc.xml.all
++++ b/docs/rc.xml.all
+@@ -19,12 +19,14 @@
+     <primarySelection>yes</primarySelection>
+     <hideCursorUntilPointerInput>no</hideCursorUntilPointerInput>
+     <releaseBuffersOnScanout>yes</releaseBuffersOnScanout>
++    <scanoutSpareBuffers>0</scanoutSpareBuffers>
+     <releaseIdleBuffers>yes</releaseIdleBuffers>
+     <rotationAnimation>yes</rotationAnimation>
+-    <rotationAnimationDuration>300</rotationAnimationDuration>
+-    <rotationAnimationSettleMs>450</rotationAnimationSettleMs>
++    <rotationAnimationDuration>220</rotationAnimationDuration>
++    <rotationAnimationSettleMs>80</rotationAnimationSettleMs>
+     <maximizedScanout>no</maximizedScanout>
+     <latchReadyBuffers>no</latchReadyBuffers>
++    <maxRenderTime>0</maxRenderTime>
+     <fullscreenBackdrop>yes</fullscreenBackdrop>
+     <!--
+       # See labwc-config(5) for details
+diff --git a/include/config/rcxml.h b/include/config/rcxml.h
+index ccbaf2c..7ebb8f9 100644
+--- a/include/config/rcxml.h
++++ b/include/config/rcxml.h
+@@ -88,12 +88,14 @@ struct rcxml {
+ 	bool primary_selection;
+ 	bool hide_cursor_until_pointer_input;
+ 	bool release_buffers_on_scanout;
++	int scanout_spare_buffers;
+ 	bool release_idle_buffers;
+ 	bool rotation_animation;
+ 	int rotation_animation_duration_ms;
+ 	int rotation_animation_settle_ms;
+ 	bool maximized_scanout;
+ 	bool latch_ready_buffers;
++	int max_render_time_ms;
+ 	bool fullscreen_backdrop;
+ 	bool startup_fade;
+ 	char *handover_dir;
+diff --git a/include/output-timing.h b/include/output-timing.h
+new file mode 100644
+index 0000000..9d0ce2c
+--- /dev/null
++++ b/include/output-timing.h
+@@ -0,0 +1,30 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_OUTPUT_TIMING_H
++#define LABWC_OUTPUT_TIMING_H
++
++#include <limits.h>
++#include <stdbool.h>
++#include <stdint.h>
++
++/* Milliseconds to wait, rounded down so the render budget stays intact. */
++static inline int
++output_compute_repaint_delay_ms(int64_t now_ns, int64_t last_present_ns,
++		int64_t refresh_ns, bool present_valid, int max_render_time_ms)
++{
++	if (!present_valid || max_render_time_ms <= 0 || refresh_ns <= 0
++			|| last_present_ns < 0 || now_ns < last_present_ns) {
++		return 0;
++	}
++	int64_t budget = (int64_t)max_render_time_ms * 1000000;
++	if (budget >= refresh_ns) {
++		return 0;
++	}
++	/* Subtract elapsed time instead of adding a period to a timestamp. */
++	int64_t delay = refresh_ns - budget - (now_ns - last_present_ns);
++	if (delay <= 0 || delay >= refresh_ns || delay / 1000000 > INT_MAX) {
++		return 0;
++	}
++	return (int)(delay / 1000000);
++}
++
++#endif
+diff --git a/include/output.h b/include/output.h
+index d2bac41..9f8bf8d 100644
+--- a/include/output.h
++++ b/include/output.h
+@@ -31,6 +31,11 @@ struct output {
+ 
+ 	struct wl_listener destroy;
+ 	struct wl_listener frame;
++	struct wl_listener present;
++	int64_t last_present_ns, refresh_ns;
++	bool present_valid;
++	struct wl_event_source *repaint_timer;
++	bool repaint_timer_armed;
+ 	struct wl_listener request_state;
+ 	struct wl_listener rotation_commit;
+ 	struct wlr_buffer *rotation_last_frame;
+@@ -65,6 +70,8 @@ struct output {
+ 
+ void output_init(void);
+ void output_finish(void);
++void output_reset_timing(struct output *output);
++void output_reconfigure_timing(void);
+ void output_save_handover(void);
+ struct output *output_from_wlr_output(struct wlr_output *wlr_output);
+ struct output *output_from_name(const char *name);
+diff --git a/include/rotation.h b/include/rotation.h
+index c4daa62..b030ed6 100644
+--- a/include/rotation.h
++++ b/include/rotation.h
+@@ -6,7 +6,6 @@
+ #include <wayland-server-protocol.h>
+ 
+ struct output;
+-struct wlr_output_state;
+ struct wlr_buffer;
+ struct wlr_scene_buffer;
+ 
+@@ -19,7 +18,7 @@ struct rotation {
+ 	bool cover_locked;
+ 	unsigned ready_frames, settle_frames, animate_frames;
+ 	double start_ms, deadline_ms, fade_ms, fade_duration_ms;
+-	double progress, start_progress;
++	double progress, start_progress, last_settle_ms, fade_slope;
+ 	int duration_ms;
+ 	float delta_rad, target_scale;
+ 	struct rotation_pose pose;
+@@ -60,11 +59,17 @@ rotation_pose_at(const struct rotation *r, double progress, double alpha)
+ 	};
+ }
+ 
++static inline double
++rotation_settle_ramp(const struct rotation *r)
++{
++	return r->duration_ms < 250 ? 250 : r->duration_ms;
++}
++
+ /* Approach the cap without going stationary on a slow resize. */
+ static inline double
+ rotation_settle_progress(const struct rotation *r, double now_ms)
+ {
+-	double ramp = r->duration_ms < 250 ? 250 : r->duration_ms;
++	double ramp = rotation_settle_ramp(r);
+ 	double elapsed = now_ms > r->start_ms ? now_ms - r->start_ms : 0;
+ 	double s = ramp / (ramp + elapsed);
+ 	return 0.35 * (1 - s * s * s);
+@@ -74,7 +79,11 @@ static inline double
+ rotation_progress(const struct rotation *r, double u)
+ {
+ 	double s = 1 - u;
+-	return r->start_progress + (1 - r->start_progress) * (1 - s * s * s);
++	/* Cubic Hermite, ending at rest. Without settling use cubic ease-out. */
++	double eased = r->settle_frames
++		? 1 - s * s * (1 + (2 - r->fade_slope) * u)
++		: 1 - s * s * s;
++	return r->start_progress + (1 - r->start_progress) * eased;
+ }
+ 
+ static inline struct rotation_pose
+@@ -129,6 +138,7 @@ rotation_advance(struct rotation *r, double now_ms, bool ready, bool locked)
+ 	if (r->phase == ROTATION_SETTLE) {
+ 		r->ready_frames = ready ? r->ready_frames + 1 : 0;
+ 		if (now_ms < r->deadline_ms && r->ready_frames < 2) {
++			r->last_settle_ms = now_ms;
+ 			r->progress = rotation_settle_progress(r, now_ms);
+ 			r->pose = rotation_pose_at(r, r->progress, 1);
+ 			++r->settle_frames;
+@@ -143,6 +153,13 @@ rotation_advance(struct rotation *r, double now_ms, bool ready, bool locked)
+ 		if (r->fade_duration_ms < minimum) {
+ 			r->fade_duration_ms = minimum;
+ 		}
++		if (r->settle_frames) {
++			/* Match the settle curve's derivative in normalized fade time. */
++			double ramp = rotation_settle_ramp(r);
++			double s = ramp / (ramp + r->last_settle_ms - r->start_ms);
++			r->fade_slope = 1.05 * s * s * s * s * r->fade_duration_ms
++				/ (ramp * (1 - r->start_progress));
++		}
+ 		r->phase = ROTATION_ANIMATE;
+ 	}
+ 	double u = (now_ms - r->fade_ms) / r->fade_duration_ms;
+@@ -163,9 +180,7 @@ void rotation_reconfigure(void);
+ bool rotation_accepts_input(struct wlr_scene_buffer *buffer, double *x, double *y);
+ 
+ unsigned rotation_gl_capture(struct output *output);
+-bool rotation_gl_draw(struct output *output, struct wlr_output_state *state);
+-bool rotation_gl_draw_only(struct output *output, struct wlr_output_state *state,
+-	struct wlr_buffer *buffer);
++bool rotation_gl_draw(struct output *output, struct wlr_buffer *buffer, bool clear);
+ void rotation_gl_delete(unsigned texture);
+ void rotation_gl_finish(void);
+ 
+diff --git a/src/common/scene-helpers.c b/src/common/scene-helpers.c
+index 5f114f7..ef900b9 100644
+--- a/src/common/scene-helpers.c
++++ b/src/common/scene-helpers.c
+@@ -6,6 +6,7 @@
+ #include <limits.h>
+ #include <stdlib.h>
+ #include <wlr/config.h>
++#include <wlr/render/interface.h>
+ #include <wlr/render/swapchain.h>
+ #if WLR_HAS_GLES2_RENDERER
+ #include <wlr/render/gles2.h>
+@@ -176,12 +177,29 @@ build_snapshot(struct output *output, struct wlr_output_state *state)
+ 	if (!buffer) {
+ 		return false;
+ 	}
+-	if (!rotation_gl_draw_only(output, state, buffer)) {
++	struct wlr_scene_output *scene = output->scene_output;
++	struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(wlr_output->renderer,
++		buffer, &(struct wlr_buffer_pass_options){
++			.signal_timeline = scene->WLR_PRIVATE.in_timeline,
++			.signal_point = ++scene->WLR_PRIVATE.in_point,
++		});
++	if (!pass) {
++		wlr_buffer_unlock(buffer);
++		return false;
++	}
++	bool drawn = rotation_gl_draw(output, buffer, true);
++	if (!wlr_render_pass_submit(pass) || !drawn) {
+ 		wlr_buffer_unlock(buffer);
+ 		return false;
+ 	}
+ 	wlr_output_state_set_buffer(state, buffer);
+ 	wlr_buffer_unlock(buffer);
++	if (scene->WLR_PRIVATE.in_timeline) {
++		wlr_output_state_set_wait_timeline(state, scene->WLR_PRIVATE.in_timeline,
++			scene->WLR_PRIVATE.in_point);
++		wlr_output_state_set_signal_timeline(state, scene->WLR_PRIVATE.out_timeline,
++			++scene->WLR_PRIVATE.out_point);
++	}
+ 	pixman_region32_t full;
+ 	pixman_region32_init_rect(&full, 0, 0, state->buffer->width, state->buffer->height);
+ 	wlr_output_state_set_damage(state, &full);
+@@ -190,6 +208,99 @@ build_snapshot(struct output *output, struct wlr_output_state *state)
+ 	return true;
+ }
+ 
++/*
++ * wlroots 0.20.2 builds and submits synchronously. Keep the two dispatch
++ * tables on the caller's stack. GLES2 checks table identity on entry, so
++ * every delegated call must see its own original table.
++ */
++struct rotation_pass {
++	struct output *output;
++	struct wlr_buffer *buffer;
++	const struct wlr_renderer_impl *renderer_impl;
++	const struct wlr_render_pass_impl *pass_impl;
++	struct wlr_renderer_impl renderer_hooks;
++	struct wlr_render_pass_impl pass_hooks;
++	bool drawn;
++};
++
++static void
++rotation_add_rect(struct wlr_render_pass *pass, const struct wlr_render_rect_options *options)
++{
++	struct rotation_pass *r = wl_container_of(pass->impl, r, pass_hooks);
++	pass->impl = r->pass_impl;
++	pass->impl->add_rect(pass, options);
++	pass->impl = &r->pass_hooks;
++}
++
++static void
++rotation_add_texture(struct wlr_render_pass *pass, const struct wlr_render_texture_options *options)
++{
++	struct rotation_pass *r = wl_container_of(pass->impl, r, pass_hooks);
++	pass->impl = r->pass_impl;
++	pass->impl->add_texture(pass, options);
++	pass->impl = &r->pass_hooks;
++}
++
++static bool
++rotation_submit(struct wlr_render_pass *pass)
++{
++	struct rotation_pass *r = wl_container_of(pass->impl, r, pass_hooks);
++	pass->impl = r->pass_impl;
++	r->drawn = rotation_gl_draw(r->output, r->buffer, false);
++	/* submit consumes the pass even when the overlay failed. */
++	return pass->impl->submit(pass) && r->drawn;
++}
++
++static struct wlr_render_pass *
++rotation_begin_pass(struct wlr_renderer *renderer, struct wlr_buffer *buffer,
++		const struct wlr_buffer_pass_options *options)
++{
++	struct rotation_pass *r = wl_container_of(renderer->WLR_PRIVATE.impl, r, renderer_hooks);
++	renderer->WLR_PRIVATE.impl = r->renderer_impl;
++	if (!wlr_swapchain_has_buffer(r->output->wlr_output->swapchain, buffer)) {
++		return NULL;
++	}
++	struct wlr_render_pass *pass = r->renderer_impl->begin_buffer_pass(renderer, buffer, options);
++	if (pass) {
++		r->buffer = buffer;
++		r->pass_impl = pass->impl;
++		r->pass_hooks = (struct wlr_render_pass_impl){
++			.add_rect = rotation_add_rect,
++			.add_texture = rotation_add_texture,
++			.submit = rotation_submit,
++		};
++		pass->impl = &r->pass_hooks;
++	}
++	return pass;
++}
++
++static bool
++build_rotation_scene(struct output *output, struct wlr_output_state *state)
++{
++	struct wlr_output *o = output->wlr_output;
++	/* Format negotiation can call the renderer before the first pass. */
++	if (!wlr_output_configure_primary_swapchain(o, state, &o->swapchain)) {
++		return false;
++	}
++	struct wlr_renderer *renderer = o->renderer;
++	struct rotation_pass r = {
++		.output = output,
++		.renderer_impl = renderer->WLR_PRIVATE.impl,
++		.renderer_hooks = *renderer->WLR_PRIVATE.impl,
++	};
++	r.renderer_hooks.begin_buffer_pass = rotation_begin_pass;
++	renderer->WLR_PRIVATE.impl = &r.renderer_hooks;
++	bool built = wlr_scene_output_build_state(output->scene_output, state,
++		&(struct wlr_scene_output_state_options){ .swapchain = o->swapchain });
++	/* begin can emit lost synchronously. In that case the original
++	 * table was restored before delegation and the renderer is gone. */
++	if (o->renderer != renderer) {
++		return false;
++	}
++	renderer->WLR_PRIVATE.impl = r.renderer_impl;
++	return built && r.drawn && state->buffer == r.buffer;
++}
++
+ static bool
+ build_scene(struct output *output, struct wlr_output_state *state,
+ 		struct wlr_box *additional_damage)
+@@ -210,11 +321,15 @@ build_scene(struct output *output, struct wlr_output_state *state,
+ 	if (composite) {
+ 		server.scene->WLR_PRIVATE.direct_scanout = false;
+ 	}
+-	bool built = wlr_scene_output_build_state(scene_output, state, NULL);
++	bool built = rotating ? build_rotation_scene(output, state)
++		: wlr_scene_output_build_state(scene_output, state, NULL);
+ 	if (composite) {
+ 		server.scene->WLR_PRIVATE.direct_scanout = direct_scanout;
+ 	}
+ 	if (!built) {
++		if (rotating) {
++			wlr_damage_ring_add_whole(&scene_output->damage_ring);
++		}
+ 		wlr_log(WLR_ERROR, "Failed to build output state for %s",
+ 			wlr_output->name);
+ 		return false;
+@@ -233,14 +348,13 @@ build_scene(struct output *output, struct wlr_output_state *state,
+ 		}
+ 	}
+ 
+-	if (state->buffer && magnifier_is_enabled()) {
++	/* The post-pass magnifier would reopen the target after its fence.
++	 * Resume on the fully damaged frame following rotation. */
++	if (!rotating && state->buffer && magnifier_is_enabled()) {
+ 		magnifier_draw(output, state->buffer, additional_damage);
+ 	}
+ 
+ 	if (rotating) {
+-		if (!rotation_gl_draw(output, state)) {
+-			rotation_cancel(output);
+-		}
+ 		/* The next frame must erase the overlay, even after cancellation. */
+ 		*additional_damage = (struct wlr_box){
+ 			.width = state->buffer->width, .height = state->buffer->height,
+diff --git a/src/config/rcxml.c b/src/config/rcxml.c
+index 2785aca..f43105b 100644
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1104,7 +1104,7 @@ set_hdr_mode(const char *str, enum render_bit_depth *variable)
+ }
+ 
+ static void
+-set_milliseconds(const char *content, int *dest, int minimum, int maximum)
++set_clamped_int(const char *content, int *dest, int minimum, int maximum)
+ {
+ 	char *end;
+ 	long value = strtol(content, &end, 10);
+@@ -1198,18 +1198,22 @@ entry(xmlNode *node, char *nodename, char *content)
+ 		set_bool(content, &rc.hide_cursor_until_pointer_input);
+ 	} else if (!strcasecmp(nodename, "releaseBuffersOnScanout.core")) {
+ 		set_bool(content, &rc.release_buffers_on_scanout);
++	} else if (!strcasecmp(nodename, "scanoutSpareBuffers.core")) {
++		set_clamped_int(content, &rc.scanout_spare_buffers, 0, 2);
+ 	} else if (!strcasecmp(nodename, "releaseIdleBuffers.core")) {
+ 		set_bool(content, &rc.release_idle_buffers);
+ 	} else if (!strcasecmp(nodename, "rotationAnimation.core")) {
+ 		set_bool(content, &rc.rotation_animation);
+ 	} else if (!strcasecmp(nodename, "rotationAnimationDuration.core")) {
+-		set_milliseconds(content, &rc.rotation_animation_duration_ms, 50, 1000);
++		set_clamped_int(content, &rc.rotation_animation_duration_ms, 50, 1000);
+ 	} else if (!strcasecmp(nodename, "rotationAnimationSettleMs.core")) {
+-		set_milliseconds(content, &rc.rotation_animation_settle_ms, 0, 1000);
++		set_clamped_int(content, &rc.rotation_animation_settle_ms, 0, 1000);
+ 	} else if (!strcasecmp(nodename, "maximizedScanout.core")) {
+ 		set_bool(content, &rc.maximized_scanout);
+ 	} else if (!strcasecmp(nodename, "latchReadyBuffers.core")) {
+ 		set_bool(content, &rc.latch_ready_buffers);
++	} else if (!strcasecmp(nodename, "maxRenderTime.core")) {
++		set_clamped_int(content, &rc.max_render_time_ms, 0, 100);
+ 	} else if (!strcasecmp(nodename, "fullscreenBackdrop.core")) {
+ 		set_bool(content, &rc.fullscreen_backdrop);
+ 	} else if (!strcasecmp(nodename, "live.overview")) {
+@@ -1607,12 +1611,14 @@ rcxml_init(void)
+ 	rc.primary_selection = true;
+ 	rc.hide_cursor_until_pointer_input = false;
+ 	rc.release_buffers_on_scanout = true;
++	rc.scanout_spare_buffers = 0;
+ 	rc.release_idle_buffers = true;
+ 	rc.rotation_animation = true;
+-	rc.rotation_animation_duration_ms = 300;
+-	rc.rotation_animation_settle_ms = 450;
++	rc.rotation_animation_duration_ms = 220;
++	rc.rotation_animation_settle_ms = 80;
+ 	rc.maximized_scanout = false;
+ 	rc.latch_ready_buffers = false;
++	rc.max_render_time_ms = 0;
+ 	rc.fullscreen_backdrop = true;
+ 	rc.overview_live = LAB_STATE_UNSPECIFIED;
+ 	rc.overview_swipe = false;
+@@ -2136,6 +2142,10 @@ rcxml_read(const char *filename)
+ 	if (env_latch_ready && *env_latch_ready) {
+ 		set_bool(env_latch_ready, &rc.latch_ready_buffers);
+ 	}
++	const char *env_render_time = getenv("LABWC_MAX_RENDER_TIME_MS");
++	if (env_render_time && *env_render_time) {
++		set_clamped_int(env_render_time, &rc.max_render_time_ms, 0, 100);
++	}
+ 	const char *env_fs_backdrop = getenv("LABWC_FULLSCREEN_BACKDROP");
+ 	if (env_fs_backdrop && *env_fs_backdrop) {
+ 		set_bool(env_fs_backdrop, &rc.fullscreen_backdrop);
+diff --git a/src/latch.c b/src/latch.c
+index 363bcdb..bdffe34 100644
+--- a/src/latch.c
++++ b/src/latch.c
+@@ -21,6 +21,7 @@
+ #include "config/rcxml.h"
+ #include "labwc.h"
+ #include "latch.h"
++#include "output.h"
+ 
+ struct latch_surface {
+ 	struct wl_list link;
+@@ -186,16 +187,30 @@ export_unsignaled_sync_file(const struct wlr_dmabuf_attributes *attribs)
+ }
+ #endif
+ 
+-static int
+-handle_sync_file_ready(int fd, uint32_t mask, void *data)
++static void
++latch_commit_release(struct latch_commit *commit)
+ {
+-	struct latch_commit *commit = data;
+ 	struct wlr_surface *surface = commit->surface;
+ 	uint32_t cached_seq = commit->cached_seq;
+ 
+ 	/* Free before unlocking in case commit listeners destroy the surface. */
+ 	latch_commit_destroy(commit);
+ 	wlr_surface_unlock_cached(surface, cached_seq);
++
++	/* Unlock can map, move or destroy the surface. Use the live output
++	 * list, even for a first commit with no previous output membership. */
++	struct output *output;
++	wl_list_for_each(output, &server.outputs, link) {
++		if (output_is_usable(output)) {
++			wlr_output_schedule_frame(output->wlr_output);
++		}
++	}
++}
++
++static int
++handle_sync_file_ready(int fd, uint32_t mask, void *data)
++{
++	latch_commit_release(data);
+ 	return 0;
+ }
+ 
+@@ -322,10 +337,7 @@ latch_reconfigure(void)
+ 		while (!wl_list_empty(&active_commits)) {
+ 			struct latch_commit *commit =
+ 				wl_container_of(active_commits.next, commit, link);
+-			struct wlr_surface *surface = commit->surface;
+-			uint32_t cached_seq = commit->cached_seq;
+-			latch_commit_destroy(commit);
+-			wlr_surface_unlock_cached(surface, cached_seq);
++			latch_commit_release(commit);
+ 			released_now++;
+ 		}
+ 		wlr_log(WLR_ERROR,
+diff --git a/src/output.c b/src/output.c
+index ab174b1..743afa2 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -8,6 +8,7 @@
+ 
+ #define _POSIX_C_SOURCE 200809L
+ #include "output.h"
++#include "output-timing.h"
+ #include <assert.h>
+ #include <drm_fourcc.h>
+ #include <fcntl.h>
+@@ -722,6 +723,12 @@ static void
+ output_release_idle_buffers(struct output *output, int spare, const char *when,
+ 		bool announce)
+ {
++	if (output->rotation.phase != ROTATION_IDLE) {
++		return;
++	}
++	if (output->scene_output->WLR_PRIVATE.prev_scanout && spare < rc.scanout_spare_buffers) {
++		spare = rc.scanout_spare_buffers;
++	}
+ 	struct wlr_swapchain *swapchain = output->wlr_output->swapchain;
+ 	int buffers = 0, held = 0, released = 0;
+ 	for (size_t i = 0; swapchain && i < WLR_SWAPCHAIN_CAP; i++) {
+@@ -752,7 +759,7 @@ output_release_idle_buffers(struct output *output, int spare, const char *when,
+ static void
+ output_track_scanout(struct output *output, bool committed)
+ {
+-	if (!rc.release_buffers_on_scanout
++	if (!rc.release_buffers_on_scanout || output->rotation.phase != ROTATION_IDLE
+ 			|| !output->scene_output->WLR_PRIVATE.prev_scanout) {
+ 		output->scanout_frames = 0;
+ 		return;
+@@ -784,7 +791,7 @@ output_track_scanout(struct output *output, bool committed)
+ #define IDLE_RELEASE_MS 1000
+ 
+ static int64_t
+-idle_now_ns(const struct timespec *now)
++output_timespec_ns(const struct timespec *now)
+ {
+ 	return (int64_t)now->tv_sec * 1000000000 + now->tv_nsec;
+ }
+@@ -795,13 +802,17 @@ handle_idle_release_timer(void *data)
+ 	struct output *output = data;
+ 	struct timespec now;
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
+-	int64_t remaining = output->idle_release_deadline_ns - idle_now_ns(&now);
++	int64_t remaining = output->idle_release_deadline_ns - output_timespec_ns(&now);
+ 	output->idle_release_deadline_ns = 0;
+ 	if (rc.release_idle_buffers && output_is_usable(output)) {
++		/* Keep a wakeup even if rotation is cancelled before another commit. */
++		if (output->rotation.phase != ROTATION_IDLE) {
++			remaining = IDLE_RELEASE_MS * 1000000LL;
++		}
+ 		if (remaining > 0) {
+ 			int delay = (remaining + 999999) / 1000000;
+ 			if (wl_event_source_timer_update(output->idle_release_timer, delay) == 0) {
+-				output->idle_release_deadline_ns = idle_now_ns(&now) + remaining;
++				output->idle_release_deadline_ns = output_timespec_ns(&now) + remaining;
+ 			}
+ 			return 0;
+ 		}
+@@ -829,31 +840,13 @@ output_arm_idle_release(struct output *output, const struct timespec *now)
+ 	 * and rearm itself for the remaining quiet period. */
+ 	if (output->idle_release_deadline_ns ||
+ 			wl_event_source_timer_update(output->idle_release_timer, IDLE_RELEASE_MS) == 0) {
+-		output->idle_release_deadline_ns = idle_now_ns(now) + IDLE_RELEASE_MS * 1000000LL;
++		output->idle_release_deadline_ns = output_timespec_ns(now) + IDLE_RELEASE_MS * 1000000LL;
+ 	}
+ }
+ 
+ static void
+-handle_output_frame(struct wl_listener *listener, void *data)
++output_repaint(struct output *output)
+ {
+-	/*
+-	 * This function is called every time an output is ready to display a
+-	 * frame - which is typically at 60 Hz.
+-	 */
+-	struct output *output = wl_container_of(listener, output, frame);
+-	if (!output_is_usable(output)) {
+-		return;
+-	}
+-
+-#if WLR_HAS_SESSION
+-	/*
+-	 * skip painting the session when it exists but is not active.
+-	 */
+-	if (server.session && !server.session->active) {
+-		return;
+-	}
+-#endif
+-
+ 	struct wlr_scene_output *scene_output = output->scene_output;
+ 	struct wlr_output_state *pending = &output->pending;
+ 
+@@ -905,10 +898,111 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 	wlr_scene_output_send_frame_done(output->scene_output, &now);
+ }
+ 
++static void
++handle_output_present(struct wl_listener *listener, void *data)
++{
++	struct output *output = wl_container_of(listener, output, present);
++	struct wlr_output_event_present *event = data;
++	output->present_valid = false;
++	if (!event->presented || !output->wlr_output->enabled
++			|| (!event->when.tv_sec && !event->when.tv_nsec)) {
++		return;
++	}
++	/* DRM requires monotonic timestamps. Mode refresh is in mHz. */
++	int mhz = output->wlr_output->refresh;
++	output->last_present_ns = output_timespec_ns(&event->when);
++	output->refresh_ns = event->refresh > 0 ? event->refresh
++		: (mhz > 0 ? 1000000000000LL / mhz : 0);
++	output->present_valid = output->refresh_ns > 0;
++}
++
++void
++output_reset_timing(struct output *output)
++{
++	output->present_valid = false;
++	if (output->repaint_timer) {
++		wl_event_source_remove(output->repaint_timer);
++		output->repaint_timer = NULL;
++	}
++	output->repaint_timer_armed = false;
++}
++
++void
++output_reconfigure_timing(void)
++{
++	struct output *output;
++	wl_list_for_each(output, &server.outputs, link) {
++		if (!rc.max_render_time_ms && output->repaint_timer_armed) {
++			output_reset_timing(output);
++			if (output_is_usable(output)) {
++				wlr_output_schedule_frame(output->wlr_output);
++			}
++		}
++	}
++}
++
++static bool
++output_can_repaint(struct output *output)
++{
++#if WLR_HAS_SESSION
++	if (server.session && !server.session->active) {
++		return false;
++	}
++#endif
++	return output_is_usable(output);
++}
++
++static int
++handle_repaint_timer(void *data)
++{
++	struct output *output = data;
++	if (!output->repaint_timer_armed) {
++		return 0;
++	}
++	output->repaint_timer_armed = false;
++	if (output_can_repaint(output)) {
++		output_repaint(output);
++	}
++	return 0;
++}
++
++static void
++handle_output_frame(struct wl_listener *listener, void *data)
++{
++	struct output *output = wl_container_of(listener, output, frame);
++	if (!output_can_repaint(output) || output->repaint_timer_armed) {
++		return;
++	}
++	/* Give full-panel rotation and startup frames the whole refresh. */
++	if (rc.max_render_time_ms > 0 && output->present_valid
++			&& output->rotation.phase == ROTATION_IDLE && !startup_covering(output)
++			&& !output_get_tearing_allowance(output)) {
++		struct timespec now = {0};
++		clock_gettime(CLOCK_MONOTONIC, &now);
++		int delay = output_compute_repaint_delay_ms(output_timespec_ns(&now),
++			output->last_present_ns, output->refresh_ns,
++			output->present_valid, rc.max_render_time_ms);
++		if (delay > 0) {
++			if (!output->repaint_timer) {
++				output->repaint_timer = wl_event_loop_add_timer(
++					server.wl_event_loop, handle_repaint_timer, output);
++			}
++			if (output->repaint_timer
++					&& wl_event_source_timer_update(output->repaint_timer, delay) == 0) {
++				output->repaint_timer_armed = true;
++				return;
++			}
++		}
++	}
++	output_repaint(output);
++}
++
+ static void
+ handle_output_destroy(struct wl_listener *listener, void *data)
+ {
+ 	struct output *output = wl_container_of(listener, output, destroy);
++	wl_list_remove(&output->present.link);
++	output_reset_timing(output);
+ 	overview_abort();
+ 	struct seat *seat = &server.seat;
+ 	regions_evacuate_output(output);
+@@ -1002,6 +1096,10 @@ prepare_rotation(struct output *output, const struct wlr_output_state *state)
+ 		output->startup_began = startup_now();
+ 	} else if (rc.rotation_animation) {
+ 		rotation_begin(output, state->transform);
++		if (output->rotation.phase != ROTATION_IDLE && output->repaint_timer_armed) {
++			output_reset_timing(output);
++			wlr_output_schedule_frame(output->wlr_output);
++		}
+ 	}
+ }
+ 
+@@ -1359,6 +1457,8 @@ handle_new_output(struct wl_listener *listener, void *data)
+ 	wl_signal_add(&wlr_output->events.destroy, &output->destroy);
+ 	output->frame.notify = handle_output_frame;
+ 	wl_signal_add(&wlr_output->events.frame, &output->frame);
++	output->present.notify = handle_output_present;
++	wl_signal_add(&wlr_output->events.present, &output->present);
+ 
+ 	output->request_state.notify = handle_output_request_state;
+ 	wl_signal_add(&wlr_output->events.request_state, &output->request_state);
+@@ -1423,6 +1523,10 @@ static void
+ handle_session_active(struct wl_listener *listener, void *data)
+ {
+ 	if (!server.session->active) {
++		struct output *output;
++		wl_list_for_each(output, &server.outputs, link) {
++			output_reset_timing(output);
++		}
+ 		rotation_abort_all();
+ 	}
+ }
+diff --git a/src/rotation-gl.c b/src/rotation-gl.c
+index f420d71..6895333 100644
+--- a/src/rotation-gl.c
++++ b/src/rotation-gl.c
+@@ -5,13 +5,10 @@
+ #if WLR_HAS_GLES2_RENDERER
+ #include <math.h>
+ #include <stdlib.h>
+-#include <unistd.h>
+-#include <wlr/render/drm_syncobj.h>
+ #include <wlr/render/egl.h>
+ #include <wlr/render/gles2.h>
+ #include <GLES2/gl2ext.h>
+ #include <wlr/types/wlr_buffer.h>
+-#include <wlr/types/wlr_scene.h>
+ #include <wlr/util/log.h>
+ #include "common/macros.h"
+ #include "common/mem.h"
+@@ -85,14 +82,18 @@ struct gl_state {
+ /* Attribute zero is the only input. Restore its pointer and associated VBO
+  * as well as the global array binding; they need not be the same buffer. */
+ static void
+-save_state(struct gl_state *s)
++save_state(struct gl_state *s, bool capture, bool clear)
+ {
+-	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s->fbo);
+-	glGetIntegerv(GL_RENDERBUFFER_BINDING, &s->rbo);
++	if (capture) {
++		glGetIntegerv(GL_FRAMEBUFFER_BINDING, &s->fbo);
++		glGetIntegerv(GL_RENDERBUFFER_BINDING, &s->rbo);
++	}
+ 	glGetIntegerv(GL_CURRENT_PROGRAM, &s->program);
+ 	glGetIntegerv(GL_VIEWPORT, s->viewport);
+ 	glGetBooleanv(GL_COLOR_WRITEMASK, s->mask);
+-	glGetFloatv(GL_COLOR_CLEAR_VALUE, s->clear);
++	if (clear) {
++		glGetFloatv(GL_COLOR_CLEAR_VALUE, s->clear);
++	}
+ 	for (size_t i = 0; i < ARRAY_SIZE(caps); ++i) {
+ 		s->flags[i] = glIsEnabled(caps[i]);
+ 	}
+@@ -105,7 +106,8 @@ save_state(struct gl_state *s)
+ 	glGetIntegerv(GL_ACTIVE_TEXTURE, &s->active);
+ 	glActiveTexture(GL_TEXTURE0);
+ 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &s->texture);
+-	s->has_external = wlr_gles2_renderer_check_ext(server.renderer, "GL_OES_EGL_image_external");
++	s->has_external = capture
++		&& wlr_gles2_renderer_check_ext(server.renderer, "GL_OES_EGL_image_external");
+ 	if (s->has_external) {
+ 		glGetIntegerv(GL_TEXTURE_BINDING_EXTERNAL_OES, &s->external);
+ 	}
+@@ -120,7 +122,7 @@ save_state(struct gl_state *s)
+ }
+ 
+ static void
+-restore_state(const struct gl_state *s)
++restore_state(const struct gl_state *s, bool capture, bool clear)
+ {
+ 	glBindBuffer(GL_ARRAY_BUFFER, s->buffer);
+ 	glVertexAttribPointer(0, s->size, s->type, s->normalized, s->stride, s->pointer);
+@@ -142,12 +144,16 @@ restore_state(const struct gl_state *s)
+ 			glDisable(caps[i]);
+ 		}
+ 	}
+-	glClearColor(s->clear[0], s->clear[1], s->clear[2], s->clear[3]);
++	if (clear) {
++		glClearColor(s->clear[0], s->clear[1], s->clear[2], s->clear[3]);
++	}
+ 	glColorMask(s->mask[0], s->mask[1], s->mask[2], s->mask[3]);
+ 	glViewport(s->viewport[0], s->viewport[1], s->viewport[2], s->viewport[3]);
+ 	glUseProgram(s->program);
+-	glBindRenderbuffer(GL_RENDERBUFFER, s->rbo);
+-	glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
++	if (capture) {
++		glBindRenderbuffer(GL_RENDERBUFFER, s->rbo);
++		glBindFramebuffer(GL_FRAMEBUFFER, s->fbo);
++	}
+ }
+ 
+ struct program {
+@@ -317,7 +323,7 @@ rotation_gl_capture(struct output *output)
+ 		return 0;
+ 	}
+ 	struct gl_state state;
+-	save_state(&state);
++	save_state(&state, true, false);
+ 	GLuint tex = 0, fbo = 0;
+ 	bool ok = false;
+ 	int width = output->wlr_output->width, height = output->wlr_output->height;
+@@ -367,7 +373,7 @@ out:
+ 	if (import) {
+ 		wlr_texture_destroy(import);
+ 	}
+-	restore_state(&state);
++	restore_state(&state, true, false);
+ 	if (glGetError() != GL_NO_ERROR || !ok) {
+ 		glDeleteTextures(1, &tex);
+ 		tex = 0;
+@@ -376,101 +382,25 @@ out:
+ 	return tex;
+ }
+ 
+-/* With explicit sync the scene's fence precedes the overlay. Export a new
+- * fence on the same timeline, keeping the original point for client release. */
+-static bool
+-update_fence(struct wlr_scene_output *scene, struct wlr_output_state *state)
+-{
+-	PFNEGLCREATESYNCKHRPROC create_sync =
+-		(PFNEGLCREATESYNCKHRPROC)eglGetProcAddress("eglCreateSyncKHR");
+-	PFNEGLDESTROYSYNCKHRPROC destroy_sync =
+-		(PFNEGLDESTROYSYNCKHRPROC)eglGetProcAddress("eglDestroySyncKHR");
+-	PFNEGLDUPNATIVEFENCEFDANDROIDPROC dup_fd =
+-		(PFNEGLDUPNATIVEFENCEFDANDROIDPROC)eglGetProcAddress("eglDupNativeFenceFDANDROID");
+-	if (!create_sync || !destroy_sync || !dup_fd) {
+-		return false;
+-	}
+-	EGLDisplay display = eglGetCurrentDisplay();
+-	EGLSyncKHR sync = create_sync(display, EGL_SYNC_NATIVE_FENCE_ANDROID, NULL);
+-	if (sync == EGL_NO_SYNC_KHR) {
+-		return false;
+-	}
+-	glFlush();
+-	int fd = dup_fd(display, sync);
+-	destroy_sync(display, sync);
+-	if (fd < 0) {
+-		return false;
+-	}
+-	uint64_t point = ++scene->WLR_PRIVATE.in_point;
+-	bool ok = wlr_drm_syncobj_timeline_import_sync_file(
+-		scene->WLR_PRIVATE.in_timeline, point, fd);
+-	close(fd);
+-	if (ok) {
+-		wlr_output_state_set_wait_timeline(state, scene->WLR_PRIVATE.in_timeline, point);
+-	}
+-	return ok;
+-}
+-
+-static bool
+-draw_snapshot(struct output *output, struct wlr_output_state *state,
+-		struct wlr_buffer *buffer, bool snapshot_only)
++/* wlroots owns the current context, draw framebuffer and submission. */
++bool
++rotation_gl_draw(struct output *output, struct wlr_buffer *buffer, bool clear)
+ {
+-	struct context saved;
+-	if (!output->rotation.snap_tex || !enter(&saved)) {
++	if (!output->rotation.snap_tex || !rgba.id) {
+ 		return false;
+ 	}
+ 	struct gl_state gl;
+-	save_state(&gl);
+-	bool ok = false;
+-	GLuint fbo = wlr_gles2_renderer_get_buffer_fbo(server.renderer, buffer);
+-	if (!fbo) {
+-		goto out;
+-	}
+-	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+-	if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE
+-			|| glGetError() != GL_NO_ERROR) {
+-		goto out;
+-	}
+-	if (snapshot_only) {
+-		/* Discard all previous tiles, including the exposed corners. */
++	save_state(&gl, false, clear);
++	if (clear) {
+ 		glDisable(GL_SCISSOR_TEST);
+ 		glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+ 		glClearColor(0, 0, 0, 1);
+ 		glClear(GL_COLOR_BUFFER_BIT);
+ 	}
+ 	glBindTexture(GL_TEXTURE_2D, output->rotation.snap_tex);
+-	ok = draw_quad(&rgba, buffer->width, buffer->height, &output->rotation.pose, full);
+-
+-	struct wlr_scene_output *scene = output->scene_output;
+-	if (!scene->WLR_PRIVATE.in_timeline) {
+-		glFlush();
+-	} else if (!update_fence(scene, state)) {
+-		/* Never present against a fence that predates this draw. */
+-		wlr_log(WLR_INFO, "Rotation fence export failed on %s", output->wlr_output->name);
+-		glFinish();
+-	} else if (snapshot_only) {
+-		/* The normal scene builder supplies this release point for overlays. */
+-		wlr_output_state_set_signal_timeline(state, scene->WLR_PRIVATE.out_timeline,
+-			++scene->WLR_PRIVATE.out_point);
+-	}
+-out:
+-	restore_state(&gl);
+-	ok = glGetError() == GL_NO_ERROR && ok;
+-	leave(&saved);
+-	return ok;
+-}
+-
+-bool
+-rotation_gl_draw(struct output *output, struct wlr_output_state *state)
+-{
+-	return draw_snapshot(output, state, state->buffer, false);
+-}
+-
+-bool
+-rotation_gl_draw_only(struct output *output, struct wlr_output_state *state,
+-		struct wlr_buffer *buffer)
+-{
+-	return draw_snapshot(output, state, buffer, true);
++	bool ok = draw_quad(&rgba, buffer->width, buffer->height, &output->rotation.pose, full);
++	restore_state(&gl, false, clear);
++	return glGetError() == GL_NO_ERROR && ok;
+ }
+ 
+ void
+@@ -511,14 +441,7 @@ rotation_gl_finish(void)
+ }
+ #else
+ bool
+-rotation_gl_draw(struct output *output, struct wlr_output_state *state)
+-{
+-	return false;
+-}
+-
+-bool
+-rotation_gl_draw_only(struct output *output, struct wlr_output_state *state,
+-		struct wlr_buffer *buffer)
++rotation_gl_draw(struct output *output, struct wlr_buffer *buffer, bool clear)
+ {
+ 	return false;
+ }
+diff --git a/src/rotation.c b/src/rotation.c
+index b3b85b7..fb00b69 100644
+--- a/src/rotation.c
++++ b/src/rotation.c
+@@ -168,6 +168,13 @@ handle_rotation_commit(struct wl_listener *listener, void *data)
+ 	struct wlr_output_event_commit *event = data;
+ 	bool enabled = (event->state->committed & WLR_OUTPUT_STATE_ENABLED)
+ 		? event->state->enabled : output->wlr_output->enabled;
++	if (!enabled || (event->state->committed & WLR_OUTPUT_STATE_MODE)) {
++		bool pending = output->repaint_timer_armed;
++		output_reset_timing(output);
++		if (enabled && pending) {
++			wlr_output_schedule_frame(output->wlr_output);
++		}
++	}
+ 	if (!enabled) {
+ 		output->scanout_frames = 0;
+ 		rotation_cancel(output);
+@@ -392,6 +399,12 @@ rotation_tick(struct output *output)
+ 			"animate_frames=%u total_frames=%u", output->wlr_output->name, now,
+ 			now - r->fade_ms, r->animate_frames, r->settle_frames + r->animate_frames);
+ 	}
++	/* On a regular tick, continue turning through the handoff. After a
++	 * missed refresh retain the last displayed pose instead of jumping. */
++	if (settling && r->settle_frames && now - r->last_settle_ms < 1000.0 / 30) {
++		r->last_settle_ms = now;
++		r->progress = rotation_settle_progress(r, now);
++	}
+ 	rotation_advance(r, now, ready, locked);
+ 	if (settling && r->phase == ROTATION_ANIMATE) {
+ 		wlr_log(WLR_DEBUG, "Rotation animate output=%s reason=%s now_ms=%.3f settle_ms=%.3f "
+diff --git a/src/server.c b/src/server.c
+index 28f8230..91add8f 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -103,6 +103,7 @@ reload_config_and_theme(void)
+ 	rcxml_finish();
+ 	nag_reset();
+ 	rcxml_read(rc.config_file);
++	output_reconfigure_timing();
+ 	rotation_reconfigure();
+ 	theme_finish(rc.theme);
+ 	theme_init(rc.theme, rc.theme_name);

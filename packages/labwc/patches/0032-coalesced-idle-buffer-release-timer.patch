@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alistair <alistair.reay@gmail.com>
+Date: Fri, 1 Jan 2027 18:45:00 +0000
+Subject: [PATCH] output: coalesce idle buffer release timer updates
+
+Track the armed idle_release_deadline_ns on each output and avoid
+re-arming the wl_event_source timer on every frame when the deadline
+is already within coalescing tolerance.
+
+Assisted-by: LLM
+---
+diff --git a/include/output.h b/include/output.h
+index adec6e0..d2bac41 100644
+--- a/include/output.h
++++ b/include/output.h
+@@ -58,6 +58,7 @@ struct output {
+ 	struct wl_event_source *idle_release_timer;
+ 	/* The timer has fired once: its first reading is logged at info level */
+ 	bool idle_release_seen;
++	int64_t idle_release_deadline_ns;
+ };
+ 
+ #undef LAB_NR_LAYERS
+diff --git a/src/output.c b/src/output.c
+index 6a0e4ec..5de95a0 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -783,11 +783,28 @@ output_track_scanout(struct output *output, bool committed)
+  */
+ #define IDLE_RELEASE_MS 1000
+ 
++static int64_t
++idle_now_ns(const struct timespec *now)
++{
++	return (int64_t)now->tv_sec * 1000000000 + now->tv_nsec;
++}
++
+ static int
+ handle_idle_release_timer(void *data)
+ {
+ 	struct output *output = data;
++	struct timespec now;
++	clock_gettime(CLOCK_MONOTONIC, &now);
++	int64_t remaining = output->idle_release_deadline_ns - idle_now_ns(&now);
++	output->idle_release_deadline_ns = 0;
+ 	if (rc.release_idle_buffers && output_is_usable(output)) {
++		if (remaining > 0) {
++			int delay = (remaining + 999999) / 1000000;
++			if (wl_event_source_timer_update(output->idle_release_timer, delay) == 0) {
++				output->idle_release_deadline_ns = idle_now_ns(&now) + remaining;
++			}
++			return 0;
++		}
+ 		output_release_idle_buffers(output, 1, "while idle",
+ 			!output->idle_release_seen);
+ 		output->idle_release_seen = true;
+@@ -796,7 +813,7 @@ handle_idle_release_timer(void *data)
+ }
+ 
+ static void
+-output_arm_idle_release(struct output *output)
++output_arm_idle_release(struct output *output, const struct timespec *now)
+ {
+ 	if (!rc.release_idle_buffers) {
+ 		return;
+@@ -808,7 +825,12 @@ output_arm_idle_release(struct output *output)
+ 			return;
+ 		}
+ 	}
+-	wl_event_source_timer_update(output->idle_release_timer, IDLE_RELEASE_MS);
++	/* Move the deadline in memory. An outstanding timer can wake early
++	 * and rearm itself for the remaining quiet period. */
++	if (output->idle_release_deadline_ns ||
++			wl_event_source_timer_update(output->idle_release_timer, IDLE_RELEASE_MS) == 0) {
++		output->idle_release_deadline_ns = idle_now_ns(now) + IDLE_RELEASE_MS * 1000000LL;
++	}
+ }
+ 
+ static void
+@@ -869,12 +891,11 @@ handle_output_frame(struct wl_listener *listener, void *data)
+ 	}
+ 	bool committed = output->wlr_output->commit_seq != commit_seq;
+ 	output_track_scanout(output, committed);
+-	if (committed && !scene_output->WLR_PRIVATE.prev_scanout) {
+-		output_arm_idle_release(output);
+-	}
+-
+ 	struct timespec now = { 0 };
+ 	clock_gettime(CLOCK_MONOTONIC, &now);
++	if (committed && !scene_output->WLR_PRIVATE.prev_scanout) {
++		output_arm_idle_release(output, &now);
++	}
+ 	if (committed && output->rotation.phase != ROTATION_IDLE) {
+ 		wlr_log(WLR_DEBUG, "Rotation frame output=%s phase=%s now_ms=%.3f alpha=%.6f",
+ 			output->wlr_output->name, output->rotation.phase == ROTATION_SETTLE
