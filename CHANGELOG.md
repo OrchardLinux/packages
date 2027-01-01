@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 1:0.20.2-36
+
+- Claimed bottom-edge swipes no longer snap back to the current app on short
+  releases. Lifting without pausing goes to the home screen, and pausing or
+  holding opens the app switcher.
+
 ### labwc 1:0.20.2-35
 
 - Apps matched by a maximize-on-first-map window rule receive their maximized
