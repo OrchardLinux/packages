@@ -12,6 +12,14 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### wlroots0.20 1:0.20.3-1
+
+- An app that sends a picture the GPU cannot read no longer ends the whole
+  desktop session: its window is not drawn instead. Seen when an Android app
+  under Waydroid played a video. The fix is wlroots 0.20.3.
+- From the same release, an X11 app's window can no longer stay invisible
+  because its first picture arrived before Xwayland had named the window.
+
 ### mesa 1:27.0.0.16-2, mesa-dev 1:27.0.0.16.233818.gf53b4fc9ccf-2
 
 - The desktop draws on the PowerVR GPU again on devices where it had fallen
