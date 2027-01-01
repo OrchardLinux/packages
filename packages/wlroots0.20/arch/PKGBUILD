@@ -11,7 +11,7 @@ pkgname=wlroots0.20
 _pkgname=wlroots
 epoch=1
 pkgver=0.20.3
-pkgrel=1
+pkgrel=2
 pkgdesc="Modular Wayland compositor library"
 url="https://gitlab.freedesktop.org/wlroots/wlroots"
 license=('MIT')
@@ -33,7 +33,9 @@ source=("${_pkgname}-${pkgver}.tar.gz::${url}/-/releases/${pkgver}/downloads/${_
         '0007-scene-subsurface-scanout-and-debug.patch'
         '0008-render-gles2-release-idle-buffer-imports.patch'
         '0009-render-gles2-discard-the-buffer-before-a-texture-that-covers-it.patch'
-        '0010-backend-libinput-add-support-for-v1.33.patch')
+        '0010-backend-libinput-add-support-for-v1.33.patch'
+        '0011-render-gles2-scene-lazy-dmabuf-texture-prep.patch'
+        '0012-render-gles2-async-udmabuf-release-and-cache-sync.patch')
 sha256sums=('461111b1642392c274d09b661147ed53e71e557c096ff63c9ff1ee1831b9fb62'
             '234879eb7b870b361bab5197409ef30201a09d9f5ab6c3b5715fde9f5ff796b8'
             '72f735ad98433decb3f1e27b5825ac96e6ba69c8dabdac9ff7678d871996bf29'
@@ -44,7 +46,9 @@ sha256sums=('461111b1642392c274d09b661147ed53e71e557c096ff63c9ff1ee1831b9fb62'
             '55b89145df7652dafdcf38e2a5c5a191ea72d1f0100a491fce594f778dc9a8b0'
             'b6fd02bd063a357cd717f0cbfe863f1d2152dccf7eb19b4525b236300a1f043f'
             '3c2fe4397e79a23c0d3eeea5b14be26a3a78ec97d7e331157ff7f99687445258'
-            '2593618feeabf2471130cc58d4951c30d8c6251733407d4be25dadb21cd208c4')
+            '2593618feeabf2471130cc58d4951c30d8c6251733407d4be25dadb21cd208c4'
+            'b692f16f14be069d6fd8ba8dd85d735cc36d56d569aa7c62a45d1a8a5fe67583'
+            '93775ed20d271e3daabb637f51766afd5176ee53dcbb3f0a0da1d441db19fec0')
 
 prepare() {
 	patch -d "${_pkgname}-${pkgver}" -p1 < 0001-render-pixman-rotate-first-then-blend-for-90-degree.patch
@@ -58,6 +62,8 @@ prepare() {
 	patch -d "${_pkgname}-${pkgver}" -p1 < 0009-render-gles2-discard-the-buffer-before-a-texture-that-covers-it.patch
 	# wlroots 34faf7a8, as Arch: builds against libinput 1.33
 	patch -d "${_pkgname}-${pkgver}" -p1 < 0010-backend-libinput-add-support-for-v1.33.patch
+	patch -d "${_pkgname}-${pkgver}" -p1 < 0011-render-gles2-scene-lazy-dmabuf-texture-prep.patch
+	patch -d "${_pkgname}-${pkgver}" -p1 < 0012-render-gles2-async-udmabuf-release-and-cache-sync.patch
 }
 
 build() {

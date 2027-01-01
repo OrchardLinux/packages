@@ -12,6 +12,15 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### wlroots0.20 1:0.20.3-2
+
+- Defer DMA-BUF EGLImage / GL texture binding until a render pass actually
+  samples the buffer, eliminating wasted EGL context switches on direct
+  scanout and Mesa Zink, and tighten opaque direct-scanout checks.
+- Release `/dev/udmabuf` shared-memory client buffers asynchronously on the
+  compositor event loop instead of blocking the main thread while waiting
+  for GPU readers, and issue `DMA_BUF_IOCTL_SYNC` around CPU writes.
+
 ### labwc 1:0.20.2-35
 
 - Apps matched by a maximize-on-first-map window rule receive their maximized

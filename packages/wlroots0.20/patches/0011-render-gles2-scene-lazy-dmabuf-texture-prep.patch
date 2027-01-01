@@ -1,0 +1,258 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alistair <alistair.reay@gmail.com>
+Date: Fri, 1 Jan 2027 18:45:00 +0000
+Subject: [PATCH] render/gles2, scene: defer DMA-BUF GL texture setup and refine direct scanout
+
+Defer EGLImage / GL texture binding for DMA-BUF client buffers until
+gles2_texture_use() actually samples the texture in a render pass,
+avoiding wasted EGL context switches and binds on direct-scanout frames
+and on Mesa Zink. Also tighten opaque alpha checking in direct scanout
+and update fullscreen DMA-BUF feedback and transforms immediately.
+
+Assisted-by: LLM
+---
+diff --git a/render/gles2/texture.c b/render/gles2/texture.c
+index 6ea89c2..19e1990 100644
+--- a/render/gles2/texture.c
++++ b/render/gles2/texture.c
+@@ -393,11 +393,18 @@ bool gles2_texture_use(struct wlr_gles2_texture *texture) {
+ 	if (!gles2_buffer_use(buffer)) {
+ 		return false;
+ 	}
+-	if (!buffer->tex) {
+-		glGenTextures(1, &buffer->tex);
++	bool create = !buffer->tex;
++	// A fresh wrapper must refresh a reused 2D image once. External
++	// textures already observe producer changes. Idle release clears tex.
++	if (create || (!texture->tex && !buffer->external_only)) {
++		if (create) {
++			glGenTextures(1, &buffer->tex);
++		}
+ 		glBindTexture(texture->target, buffer->tex);
+-		glTexParameteri(texture->target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+-		glTexParameteri(texture->target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++		if (create) {
++			glTexParameteri(texture->target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++			glTexParameteri(texture->target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++		}
+ 		texture->renderer->procs.glEGLImageTargetTexture2DOES(texture->target,
+ 			buffer->image);
+ 		glBindTexture(texture->target, 0);
+@@ -429,31 +436,9 @@ static struct wlr_texture *gles2_texture_from_dmabuf(
+ 	texture->drm_format = DRM_FORMAT_INVALID; // texture can't be written anyways
+ 	texture->has_alpha = pixel_format_has_alpha(attribs->format);
+ 
+-	struct wlr_egl_context prev_ctx;
+-	wlr_egl_make_current(renderer->egl, &prev_ctx);
+-	push_gles2_debug(texture->renderer);
+-
+-	bool invalid;
+-	if (!buffer->tex) {
+-		glGenTextures(1, &buffer->tex);
+-		invalid = true;
+-	} else {
+-		// External changes are immediately made visible by the GL implementation
+-		invalid = !buffer->external_only;
+-	}
+-
+-	if (invalid) {
+-		glBindTexture(texture->target, buffer->tex);
+-		glTexParameteri(texture->target, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+-		glTexParameteri(texture->target, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+-		renderer->procs.glEGLImageTargetTexture2DOES(texture->target, buffer->image);
+-		glBindTexture(texture->target, 0);
+-	}
+-
+-	pop_gles2_debug(texture->renderer);
+-	wlr_egl_restore_context(&prev_ctx);
+-
+-	texture->tex = buffer->tex;
++	// Import and lock now, but only bind in the context of the first
++	// sampler (pass or public texture accessor). Scanout needs neither
++	// a GL texture nor a context switch. FBO access uses the image.
+ 	wlr_buffer_lock(texture->buffer->buffer);
+ 	return &texture->wlr_texture;
+ }
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index 91d0383..4efae1f 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -45,6 +45,7 @@ enum scene_scanout_reason {
+ 	SCANOUT_REASON_MODESET,
+ 	SCANOUT_REASON_NOT_ALLOWED,
+ 	SCANOUT_REASON_NULL_BUFFER,
++	SCANOUT_REASON_ALPHA,
+ 	SCANOUT_REASON_TRANSFORM,
+ 	SCANOUT_REASON_COLOR_MGMT,
+ 	SCANOUT_REASON_COLOR_REPR,
+@@ -76,6 +77,7 @@ static const char *scene_scanout_reason_name(enum scene_scanout_reason reason) {
+ 	case SCANOUT_REASON_MODESET: return "G4_MODESET";
+ 	case SCANOUT_REASON_NOT_ALLOWED: return "G5_NOT_ALLOWED";
+ 	case SCANOUT_REASON_NULL_BUFFER: return "G5_NULL_BUFFER";
++	case SCANOUT_REASON_ALPHA: return "G5_ALPHA";
+ 	case SCANOUT_REASON_TRANSFORM: return "G6_TRANSFORM";
+ 	case SCANOUT_REASON_COLOR_MGMT: return "G7_COLOR_MGMT";
+ 	case SCANOUT_REASON_COLOR_REPR: return "G7_COLOR_REPR";
+@@ -2083,13 +2085,17 @@ static bool construct_render_list_iterator(struct wlr_scene_node *node,
+ 
+ static void scene_buffer_send_dmabuf_feedback(const struct wlr_scene *scene,
+ 		struct wlr_scene_buffer *scene_buffer,
+-		const struct wlr_linux_dmabuf_feedback_v1_init_options *options) {
+-	if (!scene->linux_dmabuf_v1) {
++		const struct wlr_linux_dmabuf_feedback_v1_init_options *options,
++		enum wl_output_transform transform) {
++	struct wlr_scene_surface *surface = wlr_scene_surface_try_from_buffer(scene_buffer);
++	if (!surface) {
+ 		return;
+ 	}
+ 
+-	struct wlr_scene_surface *surface = wlr_scene_surface_try_from_buffer(scene_buffer);
+-	if (!surface) {
++	// Output rotation can change without changing the options pointers.
++	// The surface setter handles protocol version and duplicate events.
++	wlr_surface_set_preferred_buffer_transform(surface->surface, transform);
++	if (!scene->linux_dmabuf_v1) {
+ 		return;
+ 	}
+ 
+@@ -2099,21 +2105,12 @@ static void scene_buffer_send_dmabuf_feedback(const struct wlr_scene *scene,
+ 		return;
+ 	}
+ 
+-	scene_buffer->prev_feedback_options = *options;
+-
+ 	struct wlr_linux_dmabuf_feedback_v1 feedback = {0};
+ 	if (!wlr_linux_dmabuf_feedback_v1_init_with_options(&feedback, options)) {
+ 		return;
+ 	}
+ 
+-	enum wl_output_transform preferred_buffer_transform = WL_OUTPUT_TRANSFORM_NORMAL;
+-	if (options->scanout_primary_output != NULL) {
+-		preferred_buffer_transform = options->scanout_primary_output->transform;
+-	}
+-
+-	// TODO: also send wl_surface.preferred_buffer_transform when running with
+-	// pure software rendering
+-	wlr_surface_set_preferred_buffer_transform(surface->surface, preferred_buffer_transform);
++	scene_buffer->prev_feedback_options = *options;
+ 	wlr_linux_dmabuf_v1_set_surface_feedback(scene->linux_dmabuf_v1,
+ 		surface->surface, &feedback);
+ 
+@@ -2248,6 +2245,12 @@ static void scene_log_scanout_state(struct wlr_scene_output *scene_output,
+ 		out_name, scene_scanout_reason_name(reason), list_len, render_data->transform);
+ }
+ 
++static bool scanout_buffer_opaque(struct wlr_scene_buffer *buffer, int width, int height) {
++	pixman_box32_t bounds = { 0, 0, width, height };
++	return buffer->opacity == 1 && (buffer->buffer_is_opaque ||
++		pixman_region32_contains_rectangle(&buffer->opaque_region, &bounds) == PIXMAN_REGION_IN);
++}
++
+ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+ 		struct render_list_entry *entry, struct wlr_output_state *state,
+ 		const struct render_data *data, enum scene_scanout_reason *reason_out,
+@@ -2284,6 +2287,15 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
++	// An opaque black backdrop may be omitted from the render list.
++	// A single remaining entry therefore does not prove opacity.
++	int width, height;
++	scene_node_get_size(node, &width, &height);
++	if (!scanout_buffer_opaque(buffer, width, height)) {
++		*reason_out = SCANOUT_REASON_ALPHA;
++		return SCANOUT_INELIGIBLE;
++	}
++
+ 	// The native size of the buffer after any transform is applied
+ 	int default_width = buffer->buffer->width;
+ 	int default_height = buffer->buffer->height;
+@@ -2294,7 +2306,10 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+ 	};
+ 
+ 	bool transform_mismatch = buffer->transform != data->transform;
+-	if (transform_mismatch && !scene_scanout_transform_feedback) {
++	bool fullscreen = entry->x == data->logical.x && entry->y == data->logical.y &&
++		width == data->logical.width && height == data->logical.height &&
++		buffer->primary_output == scene_output && scene_buffer_is_dmabuf(buffer, NULL);
++	if (transform_mismatch && !fullscreen && !scene_scanout_transform_feedback) {
+ 		*reason_out = SCANOUT_REASON_TRANSFORM;
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+@@ -2315,9 +2330,12 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+-	// We want to ensure optimal buffer selection, but as direct-scanout can be enabled and disabled
+-	// on a frame-by-frame basis, we wait for a few frames to send the new format recommendations.
+-	// Maybe we should only send feedback in this case if tests fail.
++	// An opaque output-sized DMA-BUF may be the last frame a client
++	// submits before going idle. Recommend scanout immediately and keep
++	// the usual countdown to avoid reallocating for transient overlays.
++	if (fullscreen) {
++		scene_output->dmabuf_feedback_debounce = DMABUF_FEEDBACK_DEBOUNCE_FRAMES;
++	}
+ 	if (scene_output->dmabuf_feedback_debounce >= DMABUF_FEEDBACK_DEBOUNCE_FRAMES
+ 			&& buffer->primary_output == scene_output) {
+ 		struct wlr_linux_dmabuf_feedback_v1_init_options options = {
+@@ -2325,7 +2343,7 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+ 			.scanout_primary_output = scene_output->output,
+ 		};
+ 
+-		scene_buffer_send_dmabuf_feedback(scene_output->scene, buffer, &options);
++		scene_buffer_send_dmabuf_feedback(scene_output->scene, buffer, &options, data->transform);
+ 	}
+ 
+ 	if (transform_mismatch) {
+@@ -2547,10 +2565,9 @@ static bool scene_list_can_subsurface_scanout(int list_len,
+ 
+ 	int nw = 0, nh = 0;
+ 	scene_node_get_size(list_data[0].node, &nw, &nh);
+-	if (list_data[0].x > data->logical.x ||
+-			list_data[0].y > data->logical.y ||
+-			list_data[0].x + nw < data->logical.x + data->logical.width ||
+-			list_data[0].y + nh < data->logical.y + data->logical.height) {
++	if (list_data[0].x != data->logical.x || list_data[0].y != data->logical.y ||
++			nw != data->logical.width || nh != data->logical.height ||
++			top_sb->transform != data->transform || !scanout_buffer_opaque(top_sb, nw, nh)) {
+ 		return false;
+ 	}
+ 
+@@ -2812,7 +2829,7 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 	// scene nodes above. Those scene nodes will just render atop having us
+ 	// never see the background.
+ 	if (scene_output->scene->calculate_visibility) {
+-		for (int i = list_len - 1; i >= 0; i--) {
++		for (int i = list_len - 1; i >= 0 && !pixman_region32_empty(&background); i--) {
+ 			struct render_list_entry *entry = &list_data[i];
+ 
+ 			// We must only cull opaque regions that are visible by the node.
+@@ -2840,11 +2857,13 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		}
+ 	}
+ 
+-	wlr_render_pass_add_rect(render_pass, &(struct wlr_render_rect_options){
+-		.box = { .width = buffer->width, .height = buffer->height },
+-		.color = { .r = 0, .g = 0, .b = 0, .a = 1 },
+-		.clip = &background,
+-	});
++	if (!pixman_region32_empty(&background)) {
++		wlr_render_pass_add_rect(render_pass, &(struct wlr_render_rect_options){
++			.box = { .width = buffer->width, .height = buffer->height },
++			.color = { .r = 0, .g = 0, .b = 0, .a = 1 },
++			.clip = &background,
++		});
++	}
+ 	pixman_region32_fini(&background);
+ 
+ 	for (int i = list_len - 1; i >= 0; i--) {
+@@ -2864,7 +2883,8 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 					.scanout_primary_output = NULL,
+ 				};
+ 
+-				scene_buffer_send_dmabuf_feedback(scene_output->scene, buffer, &options);
++				scene_buffer_send_dmabuf_feedback(scene_output->scene, buffer,
++					&options, WL_OUTPUT_TRANSFORM_NORMAL);
+ 			}
+ 		}
+ 	}
