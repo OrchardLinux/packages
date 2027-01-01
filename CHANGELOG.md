@@ -12,6 +12,13 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 1:0.20.2-35
+
+- Apps matched by a maximize-on-first-map window rule receive their maximized
+  size on the first configure instead of opening at a windowed size and
+  resizing a frame later. Rules with a title filter, UnMaximize overrides, and
+  child dialogs keep their own size.
+
 ### libva-v4l2-request 1.2.r2.cac6ece-5
 
 - H.264 and HEVC videos show their picture in Chrome with hardware decoding.

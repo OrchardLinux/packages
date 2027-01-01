@@ -1,0 +1,114 @@
+diff --git a/include/action.h b/include/action.h
+index b09aa35..7205004 100644
+--- a/include/action.h
++++ b/include/action.h
+@@ -5,6 +5,7 @@
+ #include <stdbool.h>
+ #include <sys/types.h>
+ #include <wayland-util.h>
++#include "view.h"
+ 
+ struct view;
+ struct server;
+@@ -38,6 +39,8 @@ struct wl_list *action_get_querylist(struct action *action, const char *key);
+ void action_arg_from_xml_node(struct action *action, const char *nodename, const char *content);
+ 
+ bool actions_contain_toggle_keybinds(struct wl_list *action_list);
++enum view_axis actions_initial_maximize(struct wl_list *actions,
++	enum view_axis axis);
+ 
+ /**
+  * actions_run() - Run actions.
+diff --git a/include/window-rules.h b/include/window-rules.h
+index 624f3b8..724fa53 100644
+--- a/include/window-rules.h
++++ b/include/window-rules.h
+@@ -5,6 +5,7 @@
+ #include <stdbool.h>
+ #include <wayland-util.h>
+ #include "config/types.h"
++#include "view.h"
+ 
+ enum window_rule_event {
+ 	LAB_WINDOW_RULE_EVENT_ON_FIRST_MAP = 0,
+@@ -48,6 +49,7 @@ struct window_rule {
+ struct view;
+ 
+ void window_rules_apply(struct view *view, enum window_rule_event event);
++enum view_axis window_rules_get_initial_maximize(struct view *view);
+ enum property window_rules_get_property(struct view *view, const char *property);
+ 
+ #endif /* LABWC_WINDOW_RULES_H */
+diff --git a/src/action.c b/src/action.c
+index c8d6bdd..9e2fa58 100644
+--- a/src/action.c
++++ b/src/action.c
+@@ -595,6 +595,22 @@ actions_contain_toggle_keybinds(struct wl_list *action_list)
+ 	return false;
+ }
+ 
++enum view_axis
++actions_initial_maximize(struct wl_list *actions, enum view_axis axis)
++{
++	struct action *action;
++	wl_list_for_each(action, actions, link) {
++		if (action->type == ACTION_TYPE_MAXIMIZE) {
++			axis |= (enum view_axis)action_get_int(action,
++				"direction", VIEW_AXIS_BOTH);
++		} else if (action->type == ACTION_TYPE_UNMAXIMIZE) {
++			axis &= ~(enum view_axis)action_get_int(action,
++				"direction", VIEW_AXIS_BOTH);
++		}
++	}
++	return axis;
++}
++
+ static bool
+ action_list_is_valid(struct wl_list *actions)
+ {
+diff --git a/src/window-rules.c b/src/window-rules.c
+index 4118ae3..e40cc71 100644
+--- a/src/window-rules.c
++++ b/src/window-rules.c
+@@ -58,6 +58,25 @@ window_rules_apply(struct view *view, enum window_rule_event event)
+ 	}
+ }
+ 
++enum view_axis
++window_rules_get_initial_maximize(struct view *view)
++{
++	enum view_axis axis = VIEW_AXIS_NONE;
++	struct window_rule *rule;
++	wl_list_for_each(rule, &rc.window_rules, link) {
++		if (rule->event != LAB_WINDOW_RULE_EVENT_ON_FIRST_MAP) {
++			continue;
++		}
++		if (rule->title) {
++			continue;
++		}
++		if (view_matches_rule(rule, view)) {
++			axis = actions_initial_maximize(&rule->actions, axis);
++		}
++	}
++	return axis;
++}
++
+ enum property
+ window_rules_get_property(struct view *view, const char *property)
+ {
+diff --git a/src/xdg.c b/src/xdg.c
+index ccba0de..401b323 100644
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -257,6 +257,11 @@ handle_commit(struct wl_listener *listener, void *data)
+ 		}
+ 		if (toplevel->requested.maximized) {
+ 			view_maximize(view, VIEW_AXIS_BOTH);
++		} else if (!toplevel->requested.fullscreen && !toplevel->parent) {
++			enum view_axis rule_max = window_rules_get_initial_maximize(view);
++			if (rule_max != VIEW_AXIS_NONE) {
++				view_maximize(view, rule_max);
++			}
+ 		}
+ 		return;
+ 	}
