@@ -10,8 +10,8 @@
 pkgname=wlroots0.20
 _pkgname=wlroots
 epoch=1
-pkgver=0.20.2
-pkgrel=11
+pkgver=0.20.3
+pkgrel=1
 pkgdesc="Modular Wayland compositor library"
 url="https://gitlab.freedesktop.org/wlroots/wlroots"
 license=('MIT')
@@ -34,7 +34,7 @@ source=("${_pkgname}-${pkgver}.tar.gz::${url}/-/releases/${pkgver}/downloads/${_
         '0008-render-gles2-release-idle-buffer-imports.patch'
         '0009-render-gles2-discard-the-buffer-before-a-texture-that-covers-it.patch'
         '0010-backend-libinput-add-support-for-v1.33.patch')
-sha256sums=('80c567d2ed4efb2cfa6b077f22c7a710d9c78ba4e185a75e8694001114af0733'
+sha256sums=('461111b1642392c274d09b661147ed53e71e557c096ff63c9ff1ee1831b9fb62'
             '234879eb7b870b361bab5197409ef30201a09d9f5ab6c3b5715fde9f5ff796b8'
             '72f735ad98433decb3f1e27b5825ac96e6ba69c8dabdac9ff7678d871996bf29'
             'd814b1eebe52237c032b0355295cfb42282036520b24450b1b147d66bd84521d'
