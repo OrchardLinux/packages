@@ -1,0 +1,2914 @@
+diff --git a/include/omarchy_layout.h b/include/omarchy_layout.h
+new file mode 100644
+index 0000000..cd220cd
+--- /dev/null
++++ b/include/omarchy_layout.h
+@@ -0,0 +1,63 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++#ifndef LABWC_OMARCHY_LAYOUT_H
++#define LABWC_OMARCHY_LAYOUT_H
++
++#include <stdbool.h>
++#include <stdint.h>
++#include "config/types.h"
++
++struct view;
++struct workspace;
++
++enum omarchy_ws_mode {
++	OMARCHY_WS_TILING = 0,
++	OMARCHY_WS_SCROLLING = 1,
++	OMARCHY_WS_WINDOWED = 2,
++};
++
++struct omarchy_style {
++	enum omarchy_ws_mode default_layout;
++	bool window_gaps;
++	int window_corners;       /* 0, 6, or 12 */
++	bool window_titlebars;
++	int window_opacity;       /* 100, 95, or 88 */
++	bool one_window_ratio;
++	bool maximize_windows;
++	bool animations;
++	bool hide_dock_on_tiled;
++};
++
++/* Lifecycle */
++void omarchy_layout_pre_theme_init(void);
++void omarchy_layout_ctl_start(void);
++void omarchy_layout_finish(void);
++
++/* Workspace hooks */
++void omarchy_layout_on_workspace_init(struct workspace *ws);
++void omarchy_layout_on_workspace_destroy(struct workspace *ws);
++void omarchy_layout_on_workspace_switch(struct workspace *target);
++
++/* View & layout hooks */
++void omarchy_layout_on_view_map(struct view *view);
++void omarchy_layout_on_view_unmap(struct view *view);
++void omarchy_layout_on_view_focus(struct view *view);
++void omarchy_layout_on_view_commit(struct view *view);
++void omarchy_layout_on_interactive_finish(struct view *view);
++void omarchy_layout_on_view_fullscreen(struct view *view);
++void omarchy_layout_on_view_minimize(struct view *view);
++void omarchy_layout_on_view_workspace_change(struct view *view,
++	struct workspace *old_ws, struct workspace *new_ws);
++void omarchy_layout_on_usable_area_change(void);
++void omarchy_layout_on_overview_closed(void);
++
++/* Queries & actions */
++bool omarchy_animations_enabled(void);
++enum lab_ssd_mode omarchy_default_ssd_mode(void);
++const char *omarchy_mode_to_str(enum omarchy_ws_mode mode);
++bool omarchy_mode_parse(const char *s, enum omarchy_ws_mode *out);
++void omarchy_layout_cycle_workspace(struct workspace *ws);
++void omarchy_layout_set_workspace_mode(struct workspace *ws,
++	enum omarchy_ws_mode mode);
++void omarchy_layout_scroll_step(int delta);
++
++#endif /* LABWC_OMARCHY_LAYOUT_H */
+diff --git a/include/view.h b/include/view.h
+index 61f00cb..be79133 100644
+--- a/include/view.h
++++ b/include/view.h
+@@ -246,6 +246,14 @@ struct view {
+ 	/* Set temporarily when moving view due to layout change */
+ 	bool adjusting_for_layout_change;
+ 
++	/* Omarchy per-workspace layout saved floating state */
++	bool omarchy_has_saved_geo;
++	struct wlr_box omarchy_saved_geo;
++	enum view_axis omarchy_saved_maximized;
++	bool omarchy_managed;
++	bool omarchy_floating_override;
++	uint64_t omarchy_order;
++
+ 	/* used by xdg-shell views */
+ 	uint32_t pending_configure_serial;
+ 	struct wl_event_source *pending_configure_timeout;
+diff --git a/include/workspaces.h b/include/workspaces.h
+index 3a5c6d0..c7f54c2 100644
+--- a/include/workspaces.h
++++ b/include/workspaces.h
+@@ -5,6 +5,7 @@
+ #include <stdbool.h>
+ #include <wayland-util.h>
+ #include <wayland-server-core.h>
++#include "omarchy_layout.h"
+ 
+ struct seat;
+ struct server;
+@@ -18,6 +19,18 @@ struct workspace {
+ 	struct wlr_scene_tree *view_trees[3];
+ 
+ 	struct wlr_ext_workspace_handle_v1 *ext_workspace;
++
++	enum omarchy_ws_mode omarchy_mode;
++	bool omarchy_mode_explicit;
++	double scroll_x;
++	double scroll_target_x;
++	double scroll_start_x;
++	uint64_t scroll_start_ms;
++	uint32_t scroll_duration_ms;
++	bool scroll_animating;
++	bool scroll_initialized;
++	uint64_t scroll_focused_id;
++	struct wl_event_source *scroll_timer;
+ };
+ 
+ void workspaces_init(void);
+diff --git a/src/action.c b/src/action.c
+index 9e2fa58..0e2a67c 100644
+--- a/src/action.c
++++ b/src/action.c
+@@ -26,6 +26,7 @@
+ #include "labwc.h"
+ #include "magnifier.h"
+ #include "menu/menu.h"
++#include "omarchy_layout.h"
+ #include "output.h"
+ #include "overview.h"
+ #include "output-virtual.h"
+@@ -140,6 +141,10 @@ struct action_arg_list {
+ 	X(ZOOM_OUT, "ZoomOut") \
+ 	X(TOGGLE_SHOW_DESKTOP, "ToggleShowDesktop") \
+ 	X(TOGGLE_OVERVIEW, "ToggleOverview") \
++	X(CYCLE_OMARCHY_LAYOUT, "CycleOmarchyLayout") \
++	X(SET_OMARCHY_LAYOUT, "SetOmarchyLayout") \
++	X(SCROLL_WORKSPACE_LEFT, "ScrollWorkspaceLeft") \
++	X(SCROLL_WORKSPACE_RIGHT, "ScrollWorkspaceRight") \
+ 	X(WARP_CURSOR, "WarpCursor") \
+ 	X(HIDE_CURSOR, "HideCursor") \
+ 	X(DEBUG_TOGGLE_KEY_STATE_INDICATOR, "DebugToggleKeyStateIndicator")
+@@ -490,6 +495,12 @@ action_arg_from_xml_node(struct action *action, const char *nodename, const char
+ 			goto cleanup;
+ 		}
+ 		break;
++	case ACTION_TYPE_SET_OMARCHY_LAYOUT:
++		if (!strcmp(argument, "mode")) {
++			action_arg_add_str(action, argument, content);
++			goto cleanup;
++		}
++		break;
+ 	case ACTION_TYPE_FOCUS_OUTPUT:
+ 	case ACTION_TYPE_MOVE_TO_OUTPUT:
+ 		if (!strcmp(argument, "output")) {
+@@ -1608,6 +1619,23 @@ run_action(struct view *view, struct action *action,
+ 	case ACTION_TYPE_TOGGLE_OVERVIEW:
+ 		overview_toggle(/*keyboard*/ true);
+ 		break;
++	case ACTION_TYPE_CYCLE_OMARCHY_LAYOUT:
++		omarchy_layout_cycle_workspace(NULL);
++		break;
++	case ACTION_TYPE_SET_OMARCHY_LAYOUT: {
++		const char *mstr = action_get_str(action, "mode", NULL);
++		enum omarchy_ws_mode mode;
++		if (mstr && omarchy_mode_parse(mstr, &mode)) {
++			omarchy_layout_set_workspace_mode(server.workspaces.current, mode);
++		}
++		break;
++	}
++	case ACTION_TYPE_SCROLL_WORKSPACE_LEFT:
++		omarchy_layout_scroll_step(-1);
++		break;
++	case ACTION_TYPE_SCROLL_WORKSPACE_RIGHT:
++		omarchy_layout_scroll_step(1);
++		break;
+ 	case ACTION_TYPE_WARP_CURSOR: {
+ 		const char *to = action_get_str(action, "to", "output");
+ 		const char *x = action_get_str(action, "x", "center");
+diff --git a/src/config/rcxml.c b/src/config/rcxml.c
+index 58e6e7a..99fa037 100644
+--- a/src/config/rcxml.c
++++ b/src/config/rcxml.c
+@@ -1928,6 +1928,11 @@ post_processing(void)
+ 		}
+ 	}
+ 
++	if (rc.workspace_config.min_nr_workspaces < 5) {
++		rc.workspace_config.min_nr_workspaces = 5;
++	} else if (rc.workspace_config.min_nr_workspaces > 10) {
++		rc.workspace_config.min_nr_workspaces = 10;
++	}
+ 	int nr_workspaces = wl_list_length(&rc.workspace_config.workspaces);
+ 	if (nr_workspaces < rc.workspace_config.min_nr_workspaces) {
+ 		if (!rc.workspace_config.prefix) {
+diff --git a/src/decorations/kde-deco.c b/src/decorations/kde-deco.c
+index 9b3a55f..ee0f857 100644
+--- a/src/decorations/kde-deco.c
++++ b/src/decorations/kde-deco.c
+@@ -7,6 +7,7 @@
+ #include "config/rcxml.h"
+ #include "decorations.h"
+ #include "labwc.h"
++#include "omarchy_layout.h"
+ #include "view.h"
+ 
+ static struct wl_list decorations;
+@@ -55,7 +56,7 @@ handle_mode(struct wl_listener *listener, void *data)
+ 	}
+ 
+ 	if (kde_deco->view->ssd_preference == LAB_SSD_PREF_SERVER) {
+-		view_set_ssd_mode(kde_deco->view, LAB_SSD_MODE_FULL);
++		view_set_ssd_mode(kde_deco->view, omarchy_default_ssd_mode());
+ 	} else {
+ 		view_set_ssd_mode(kde_deco->view, LAB_SSD_MODE_NONE);
+ 	}
+diff --git a/src/decorations/xdg-deco.c b/src/decorations/xdg-deco.c
+index e195e02..cc33bbf 100644
+--- a/src/decorations/xdg-deco.c
++++ b/src/decorations/xdg-deco.c
+@@ -4,6 +4,7 @@
+ #include "config/rcxml.h"
+ #include "decorations.h"
+ #include "labwc.h"
++#include "omarchy_layout.h"
+ #include "view.h"
+ 
+ struct xdg_deco {
+@@ -83,7 +84,7 @@ xdg_deco_request_mode(struct wl_listener *listener, void *data)
+ 			&xdg_deco->surface_commit);
+ 	}
+ 	if (client_mode == WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE) {
+-		view_set_ssd_mode(xdg_deco->view, LAB_SSD_MODE_FULL);
++		view_set_ssd_mode(xdg_deco->view, omarchy_default_ssd_mode());
+ 	} else {
+ 		view_set_ssd_mode(xdg_deco->view, LAB_SSD_MODE_NONE);
+ 	}
+diff --git a/src/desktop.c b/src/desktop.c
+index 2411e31..ca4e1a9 100644
+--- a/src/desktop.c
++++ b/src/desktop.c
+@@ -14,6 +14,7 @@
+ #include "labwc.h"
+ #include "layers.h"
+ #include "node.h"
++#include "omarchy_layout.h"
+ #include "output.h"
+ #include "overview.h"
+ #include "show-desktop.h"
+@@ -44,6 +45,7 @@ desktop_arrange_all_views(void)
+ 			view_adjust_for_layout_change(view);
+ 		}
+ 	}
++	omarchy_layout_on_usable_area_change();
+ }
+ 
+ static void
+diff --git a/src/input/touch.c b/src/input/touch.c
+index 53ca63a..dfd0d72 100644
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -31,7 +31,9 @@
+ #include "labwc.h"
+ #include "layers.h"
+ #include "node.h"
++#include "omarchy_layout.h"
+ #include "output.h"
++#include "workspaces.h"
+ #include "overview.h"
+ #include "overview-math.h"
+ #include "session-lock.h"
+@@ -64,6 +66,21 @@ static struct {
+ 	struct output *output;
+ } four;
+ 
++/* Two fingers swiping horizontally in Scrolling (●) workspace mode. */
++static struct {
++	bool tracking;
++	bool triggered;
++	double start_x;
++	double start_y;
++} two_scroll;
++
++static void
++two_scroll_reset(void)
++{
++	two_scroll.tracking = false;
++	two_scroll.triggered = false;
++}
++
+ /* The one finger that taps, drags or flicks in the open overview. */
+ static struct {
+ 	bool active;
+@@ -423,6 +440,66 @@ four_fingers_down(struct seat *seat, struct touch_point *newest, uint32_t time_m
+ }
+ 
+ /* Returns true while the four fingers are the overview's. */
++static void
++two_scroll_update_down(struct seat *seat)
++{
++	int count = wl_list_length(&seat->touch_points);
++	if (count != 2 || bottom_swipe_locked()
++			|| server.input_mode != LAB_INPUT_STATE_PASSTHROUGH
++			|| !server.workspaces.current
++			|| server.workspaces.current->omarchy_mode != OMARCHY_WS_SCROLLING
++			|| four.tracking || edge.active || overview_finger.active) {
++		two_scroll_reset();
++		return;
++	}
++	double mx = 0.0, my = 0.0;
++	struct touch_point *point;
++	wl_list_for_each(point, &seat->touch_points, link) {
++		if (point->consumed) {
++			two_scroll_reset();
++			return;
++		}
++		mx += point->lx * 0.5;
++		my += point->ly * 0.5;
++	}
++	two_scroll.tracking = true;
++	two_scroll.triggered = false;
++	two_scroll.start_x = mx;
++	two_scroll.start_y = my;
++}
++
++static bool
++two_scroll_motion(struct seat *seat, uint32_t time_msec)
++{
++	if (!two_scroll.tracking || wl_list_length(&seat->touch_points) != 2) {
++		return false;
++	}
++	if (two_scroll.triggered) {
++		return true;
++	}
++	if (bottom_swipe_locked() || server.input_mode != LAB_INPUT_STATE_PASSTHROUGH
++			|| !server.workspaces.current
++			|| server.workspaces.current->omarchy_mode != OMARCHY_WS_SCROLLING) {
++		two_scroll_reset();
++		return false;
++	}
++	double mx = 0.0, my = 0.0;
++	struct touch_point *point;
++	wl_list_for_each(point, &seat->touch_points, link) {
++		mx += point->lx * 0.5;
++		my += point->ly * 0.5;
++	}
++	double dx = mx - two_scroll.start_x;
++	double dy = my - two_scroll.start_y;
++	if (fabs(dx) >= 60.0 && fabs(dx) > fabs(dy) * 1.5) {
++		four_fingers_claim(seat, time_msec);
++		two_scroll.triggered = true;
++		omarchy_layout_scroll_step(dx < 0.0 ? 1 : -1);
++		return true;
++	}
++	return false;
++}
++
+ static bool
+ four_fingers_motion(struct seat *seat, uint32_t time_msec)
+ {
+@@ -578,6 +655,9 @@ handle_touch_motion(struct wl_listener *listener, void *data)
+ 		if (four_fingers_motion(seat, event->time_msec)) {
+ 			return;
+ 		}
++		if (two_scroll_motion(seat, event->time_msec)) {
++			return;
++		}
+ 		if (edge.active && edge.touch_id == event->touch_id) {
+ 			edge_motion(lx, ly, event->time_msec);
+ 			return;
+@@ -677,6 +757,7 @@ handle_touch_down(struct wl_listener *listener, void *data)
+ 	int touch_point_count = wl_list_length(&seat->touch_points);
+ 	cursor_set_visible(seat, false);
+ 	four_fingers_down(seat, touch_point, event->time_msec);
++	two_scroll_update_down(seat);
+ 	if (touch_point->consumed) {
+ 		return;
+ 	}
+@@ -738,6 +819,7 @@ handle_touch_up(struct wl_listener *listener, void *data)
+ 		}
+ 		/* The first of the four fingers to lift ends their gesture. */
+ 		four_fingers_stop();
++		two_scroll_reset();
+ 		if (edge.active && edge.touch_id == event->touch_id) {
+ 			edge_stop(/*released*/ true, event->time_msec);
+ 		}
+@@ -784,6 +866,7 @@ handle_touch_cancel(struct wl_listener *listener, void *data)
+ 			continue;
+ 		}
+ 		four_fingers_stop();
++		two_scroll_reset();
+ 		if (edge.active && edge.touch_id == event->touch_id) {
+ 			edge_stop(/*released*/ false, 0);
+ 		}
+@@ -822,6 +905,7 @@ touch_finish(struct seat *seat)
+ 	wl_list_remove(&seat->touch_motion.link);
+ 	wl_list_remove(&seat->touch_frame.link);
+ 	wl_list_remove(&seat->touch_cancel.link);
++	two_scroll_reset();
+ 	struct touch_point *point, *tmp;
+ 	wl_list_for_each_safe(point, tmp, &seat->touch_points, link) {
+ 		wl_list_remove(&point->link);
+diff --git a/src/interactive.c b/src/interactive.c
+index dcea0c0..95461e6 100644
+--- a/src/interactive.c
++++ b/src/interactive.c
+@@ -5,6 +5,8 @@
+ #include "edges.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
++#include "omarchy_layout.h"
++#include "workspaces.h"
+ #include "output.h"
+ #include "regions.h"
+ #include "resize-indicator.h"
+@@ -325,13 +327,20 @@ interactive_finish(struct view *view)
+ 		return;
+ 	}
+ 
+-	if (server.input_mode == LAB_INPUT_STATE_MOVE) {
++	bool omarchy_managed_ws = view->workspace
++		&& (view->workspace->omarchy_mode == OMARCHY_WS_TILING
++			|| view->workspace->omarchy_mode == OMARCHY_WS_SCROLLING);
++
++	if (server.input_mode == LAB_INPUT_STATE_MOVE && !omarchy_managed_ws) {
+ 		if (!snap_to_region(view)) {
+ 			snap_to_edge(view);
+ 		}
+ 	}
+ 
+ 	interactive_cancel(view);
++	if (omarchy_managed_ws) {
++		omarchy_layout_on_interactive_finish(view);
++	}
+ }
+ 
+ /*
+diff --git a/src/main.c b/src/main.c
+index 054c0fa..3fef973 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -13,6 +13,7 @@
+ #include "config/rcxml.h"
+ #include "config/session.h"
+ #include "labwc.h"
++#include "omarchy_layout.h"
+ #include "output.h"
+ #include "theme.h"
+ #include "translate.h"
+@@ -254,6 +255,7 @@ main(int argc, char *argv[])
+ #endif
+ 
+ 	rcxml_read(rc.config_file);
++	omarchy_layout_pre_theme_init();
+ 
+ 	/*
+ 	 * Set environment variable LABWC_PID to the pid of the compositor
+@@ -292,6 +294,7 @@ main(int argc, char *argv[])
+ 	struct theme theme = { 0 };
+ 	theme_init(&theme, rc.theme_name);
+ 	rc.theme = &theme;
++	omarchy_layout_ctl_start();
+ 
+ 	menu_init();
+ 
+diff --git a/src/meson.build b/src/meson.build
+index 6700898..d4cad1d 100644
+--- a/src/meson.build
++++ b/src/meson.build
+@@ -12,6 +12,7 @@ labwc_sources = files(
+   'magnifier.c',
+   'main.c',
+   'node.c',
++  'omarchy_layout.c',
+   'output.c',
+   'output-state.c',
+   'output-virtual.c',
+diff --git a/src/omarchy_layout.c b/src/omarchy_layout.c
+new file mode 100644
+index 0000000..04f20cc
+--- /dev/null
++++ b/src/omarchy_layout.c
+@@ -0,0 +1,2209 @@
++// SPDX-License-Identifier: GPL-2.0-only
++#define _POSIX_C_SOURCE 200809L
++#include "omarchy_layout.h"
++
++#include <ctype.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <math.h>
++#include <stdbool.h>
++#include <stdint.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <strings.h>
++#include <sys/socket.h>
++#include <sys/stat.h>
++#include <sys/types.h>
++#include <sys/un.h>
++#include <time.h>
++#include <unistd.h>
++
++#include <wlr/types/wlr_cursor.h>
++#include <wlr/types/wlr_scene.h>
++#include <wlr/types/wlr_xdg_shell.h>
++#include <wlr/util/box.h>
++#include <wlr/util/log.h>
++
++#include "common/list.h"
++#include "common/mem.h"
++#include "common/spawn.h"
++#include "config/rcxml.h"
++#include "labwc.h"
++#include "output.h"
++#include "ssd.h"
++#include "theme.h"
++#include "view.h"
++#include "workspaces.h"
++
++#define OMARCHY_GAP_PX 10
++#define OMARCHY_SCROLL_ANIM_MS 200
++#define OMARCHY_SCROLL_TICK_MS 16
++#define OMARCHY_CTL_MAX_CLIENTS 16
++#define OMARCHY_CTL_TIMEOUT_MS 250
++#define OMARCHY_NOTIFY_DEBOUNCE_MS 50
++#define OMARCHY_MAX_LAYOUT_VIEWS 128
++
++struct ctl_client {
++	struct wl_list link;
++	int fd;
++	struct wl_event_source *event_source;
++	struct wl_event_source *timeout_source;
++	char in[512];
++	size_t in_len;
++	char out[4096];
++	size_t out_len;
++	size_t out_sent;
++	bool writing;
++};
++
++static struct omarchy_style style = {
++	.default_layout = OMARCHY_WS_WINDOWED,
++	.window_gaps = true,
++	.window_corners = 0,
++	.window_titlebars = true,
++	.window_opacity = 100,
++	.one_window_ratio = false,
++	.maximize_windows = false,
++	.animations = true,
++	.hide_dock_on_tiled = false,
++};
++
++static bool style_loaded = false;
++static bool layout_in_progress = false;
++static bool ctl_started = false;
++static int ctl_listen_fd = -1;
++static char ctl_sock_path[256] = { 0 };
++static struct wl_event_source *ctl_listen_source = NULL;
++static struct wl_event_source *notify_debounce_timer = NULL;
++static struct wl_list ctl_clients;
++static size_t ctl_client_count = 0;
++
++/* Forward declarations */
++static void apply_workspace_layout(struct workspace *ws, bool animate_scroll);
++static void refresh_all_opacities(void);
++
++static uint64_t
++now_monotonic_ms(void)
++{
++	struct timespec ts;
++	if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
++		return 0;
++	}
++	return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000L);
++}
++
++static int
++round_to_int(double v)
++{
++	return (int)(v >= 0.0 ? v + 0.5 : v - 0.5);
++}
++
++const char *
++omarchy_mode_to_str(enum omarchy_ws_mode mode)
++{
++	switch (mode) {
++	case OMARCHY_WS_TILING:
++		return "tiling";
++	case OMARCHY_WS_SCROLLING:
++		return "scrolling";
++	case OMARCHY_WS_WINDOWED:
++	default:
++		return "windowed";
++	}
++}
++
++bool
++omarchy_mode_parse(const char *s, enum omarchy_ws_mode *out)
++{
++	if (!s || !out) {
++		return false;
++	}
++	while (*s && isspace((unsigned char)*s)) {
++		s++;
++	}
++	char buf[32];
++	size_t n = 0;
++	while (s[n] && !isspace((unsigned char)s[n]) && n < sizeof(buf) - 1) {
++		buf[n] = (char)tolower((unsigned char)s[n]);
++		n++;
++	}
++	buf[n] = '\0';
++
++	if (!strcmp(buf, "tiling") || !strcmp(buf, "dwindle") || !strcmp(buf, "tile")) {
++		*out = OMARCHY_WS_TILING;
++		return true;
++	}
++	if (!strcmp(buf, "scrolling") || !strcmp(buf, "scroll")) {
++		*out = OMARCHY_WS_SCROLLING;
++		return true;
++	}
++	if (!strcmp(buf, "windowed") || !strcmp(buf, "floating") || !strcmp(buf, "float")) {
++		*out = OMARCHY_WS_WINDOWED;
++		return true;
++	}
++	return false;
++}
++
++static bool
++parse_bool_arg(const char *s, bool *out)
++{
++	if (!s || !out) {
++		return false;
++	}
++	if (!strcasecmp(s, "true") || !strcmp(s, "1")
++			|| !strcasecmp(s, "on") || !strcasecmp(s, "yes")) {
++		*out = true;
++		return true;
++	}
++	if (!strcasecmp(s, "false") || !strcmp(s, "0")
++			|| !strcasecmp(s, "off") || !strcasecmp(s, "no")) {
++		*out = false;
++		return true;
++	}
++	return false;
++}
++
++static void
++mkdir_p(const char *dir)
++{
++	char tmp[512];
++	size_t len = strlen(dir);
++	if (len == 0 || len >= sizeof(tmp)) {
++		return;
++	}
++	memcpy(tmp, dir, len + 1);
++	for (char *p = tmp + 1; *p; p++) {
++		if (*p == '/') {
++			*p = '\0';
++			(void)mkdir(tmp, 0755);
++			*p = '/';
++		}
++	}
++	(void)mkdir(tmp, 0755);
++}
++
++static bool
++atomic_write_text(const char *path, const char *content)
++{
++	char dir[512];
++	char tmp[576];
++	const char *slash = strrchr(path, '/');
++	if (!slash || (size_t)(slash - path) >= sizeof(dir)) {
++		return false;
++	}
++	memcpy(dir, path, (size_t)(slash - path));
++	dir[slash - path] = '\0';
++	mkdir_p(dir);
++
++	int n = snprintf(tmp, sizeof(tmp), "%s.%ld.tmp", path, (long)getpid());
++	if (n <= 0 || (size_t)n >= sizeof(tmp)) {
++		return false;
++	}
++
++	int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
++	if (fd < 0) {
++		return false;
++	}
++
++	size_t len = strlen(content);
++	size_t off = 0;
++	while (off < len) {
++		ssize_t w = write(fd, content + off, len - off);
++		if (w < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			close(fd);
++			unlink(tmp);
++			return false;
++		}
++		off += (size_t)w;
++	}
++
++	if (close(fd) != 0) {
++		unlink(tmp);
++		return false;
++	}
++	if (rename(tmp, path) != 0) {
++		unlink(tmp);
++		return false;
++	}
++	return true;
++}
++
++static bool
++read_small_file(const char *path, char *buf, size_t buf_sz)
++{
++	if (!path || !buf || buf_sz == 0) {
++		return false;
++	}
++	int fd = open(path, O_RDONLY | O_CLOEXEC);
++	if (fd < 0) {
++		return false;
++	}
++	size_t total = 0;
++	while (total + 1 < buf_sz) {
++		ssize_t r = read(fd, buf + total, buf_sz - 1 - total);
++		if (r < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			close(fd);
++			return false;
++		}
++		if (r == 0) {
++			break;
++		}
++		total += (size_t)r;
++	}
++	close(fd);
++	buf[total] = '\0';
++	return total > 0;
++}
++
++static bool
++get_config_style_path(char *out, size_t out_sz)
++{
++	const char *xdg = getenv("XDG_CONFIG_HOME");
++	if (xdg && *xdg) {
++		int n = snprintf(out, out_sz, "%s/omarchy/labwc-style.json", xdg);
++		return n > 0 && (size_t)n < out_sz;
++	}
++	const char *home = getenv("HOME");
++	if (home && *home) {
++		int n = snprintf(out, out_sz, "%s/.config/omarchy/labwc-style.json", home);
++		return n > 0 && (size_t)n < out_sz;
++	}
++	return false;
++}
++
++static bool
++get_ws_state_dir(char *out, size_t out_sz)
++{
++	const char *xdg = getenv("XDG_STATE_HOME");
++	if (xdg && *xdg) {
++		int n = snprintf(out, out_sz, "%s/omarchy/workspace-layouts", xdg);
++		return n > 0 && (size_t)n < out_sz;
++	}
++	const char *home = getenv("HOME");
++	if (home && *home) {
++		int n = snprintf(out, out_sz, "%s/.local/state/omarchy/workspace-layouts", home);
++		return n > 0 && (size_t)n < out_sz;
++	}
++	return false;
++}
++
++static bool
++get_ws_mode_path(int ws_id, char *out, size_t out_sz)
++{
++	char dir[384];
++	if (!get_ws_state_dir(dir, sizeof(dir))) {
++		return false;
++	}
++	int n = ws_id > 0
++		? snprintf(out, out_sz, "%s/%d.mode", dir, ws_id)
++		: snprintf(out, out_sz, "%s/default.mode", dir);
++	return n > 0 && (size_t)n < out_sz;
++}
++
++static bool
++load_mode_file(int ws_id, enum omarchy_ws_mode *out)
++{
++	char path[512];
++	char buf[64];
++	if (!get_ws_mode_path(ws_id, path, sizeof(path))) {
++		return false;
++	}
++	if (!read_small_file(path, buf, sizeof(buf))) {
++		return false;
++	}
++	return omarchy_mode_parse(buf, out);
++}
++
++static void
++save_mode_file(int ws_id, enum omarchy_ws_mode mode)
++{
++	char path[512];
++	char content[32];
++	if (!get_ws_mode_path(ws_id, path, sizeof(path))) {
++		return;
++	}
++	snprintf(content, sizeof(content), "%s\n", omarchy_mode_to_str(mode));
++	(void)atomic_write_text(path, content);
++}
++
++/* Minimal flat-object JSON field extractor */
++static const char *
++json_find_value(const char *json, const char *key)
++{
++	char pat[64];
++	int pn = snprintf(pat, sizeof(pat), "\"%s\"", key);
++	if (pn <= 0 || (size_t)pn >= sizeof(pat)) {
++		return NULL;
++	}
++	const char *p = json;
++	while ((p = strstr(p, pat)) != NULL) {
++		p += pn;
++		while (*p && isspace((unsigned char)*p)) {
++			p++;
++		}
++		if (*p == ':') {
++			p++;
++			while (*p && isspace((unsigned char)*p)) {
++				p++;
++			}
++			return p;
++		}
++	}
++	return NULL;
++}
++
++static void
++json_read_bool(const char *json, const char *key, bool *dst)
++{
++	const char *v = json_find_value(json, key);
++	if (!v) {
++		return;
++	}
++	if (!strncmp(v, "true", 4)) {
++		*dst = true;
++	} else if (!strncmp(v, "false", 5)) {
++		*dst = false;
++	}
++}
++
++static void
++json_read_int(const char *json, const char *key, int *dst, int lo, int hi)
++{
++	const char *v = json_find_value(json, key);
++	if (!v) {
++		return;
++	}
++	char *end = NULL;
++	errno = 0;
++	long val = strtol(v, &end, 10);
++	if (errno == 0 && end && end != v) {
++		if (val < lo) {
++			val = lo;
++		}
++		if (val > hi) {
++			val = hi;
++		}
++		*dst = (int)val;
++	}
++}
++
++static void
++json_read_mode(const char *json, const char *key, enum omarchy_ws_mode *dst)
++{
++	const char *v = json_find_value(json, key);
++	if (!v || *v != '"') {
++		return;
++	}
++	v++;
++	char tmp[32];
++	size_t n = 0;
++	while (v[n] && v[n] != '"' && n < sizeof(tmp) - 1) {
++		tmp[n] = v[n];
++		n++;
++	}
++	tmp[n] = '\0';
++	(void)omarchy_mode_parse(tmp, dst);
++}
++
++static void
++load_style_from_disk(void)
++{
++	char path[512];
++	char buf[2048];
++	if (get_config_style_path(path, sizeof(path))
++			&& read_small_file(path, buf, sizeof(buf))) {
++		json_read_mode(buf, "default_layout", &style.default_layout);
++		json_read_bool(buf, "window_gaps", &style.window_gaps);
++		json_read_int(buf, "window_corners", &style.window_corners, 0, 24);
++		json_read_bool(buf, "window_titlebars", &style.window_titlebars);
++		json_read_int(buf, "window_opacity", &style.window_opacity, 50, 100);
++		json_read_bool(buf, "one_window_ratio", &style.one_window_ratio);
++		json_read_bool(buf, "maximize_windows", &style.maximize_windows);
++		json_read_bool(buf, "animations", &style.animations);
++		json_read_bool(buf, "hide_dock_on_tiled", &style.hide_dock_on_tiled);
++	}
++	enum omarchy_ws_mode file_def;
++	if (load_mode_file(0, &file_def)) {
++		style.default_layout = file_def;
++	}
++	style_loaded = true;
++}
++
++static void
++save_style_to_disk(void)
++{
++	char path[512];
++	if (!get_config_style_path(path, sizeof(path))) {
++		return;
++	}
++	char json[1024];
++	snprintf(json, sizeof(json),
++		"{\n"
++		"  \"default_layout\": \"%s\",\n"
++		"  \"window_gaps\": %s,\n"
++		"  \"window_corners\": %d,\n"
++		"  \"window_titlebars\": %s,\n"
++		"  \"window_opacity\": %d,\n"
++		"  \"one_window_ratio\": %s,\n"
++		"  \"maximize_windows\": %s,\n"
++		"  \"animations\": %s,\n"
++		"  \"hide_dock_on_tiled\": %s\n"
++		"}\n",
++		omarchy_mode_to_str(style.default_layout),
++		style.window_gaps ? "true" : "false",
++		style.window_corners,
++		style.window_titlebars ? "true" : "false",
++		style.window_opacity,
++		style.one_window_ratio ? "true" : "false",
++		style.maximize_windows ? "true" : "false",
++		style.animations ? "true" : "false",
++		style.hide_dock_on_tiled ? "true" : "false");
++	(void)atomic_write_text(path, json);
++}
++
++static int
++workspace_index_1based(struct workspace *target)
++{
++	int idx = 0;
++	struct workspace *ws;
++	wl_list_for_each(ws, &server.workspaces.all, link) {
++		idx++;
++		if (ws == target) {
++			return idx;
++		}
++	}
++	return 0;
++}
++
++static struct workspace *
++workspace_by_index_1based(int index)
++{
++	if (index <= 0) {
++		return NULL;
++	}
++	int i = 0;
++	struct workspace *ws;
++	wl_list_for_each(ws, &server.workspaces.all, link) {
++		i++;
++		if (i == index) {
++			return ws;
++		}
++	}
++	return NULL;
++}
++
++static bool
++try_direct_shell_notify(void)
++{
++	char sock_path[256];
++	const char *env_sock = getenv("OMARCHY_SHELL_SOCKET");
++	if (env_sock && *env_sock) {
++		int n = snprintf(sock_path, sizeof(sock_path), "%s", env_sock);
++		if (n <= 0 || (size_t)n >= sizeof(sock_path)) {
++			return false;
++		}
++	} else {
++		const char *runtime = getenv("XDG_RUNTIME_DIR");
++		const char *disp = getenv("WAYLAND_DISPLAY");
++		if (!runtime || !*runtime) {
++			return false;
++		}
++		if (!disp || !*disp) {
++			disp = "wayland-0";
++		}
++		int n = snprintf(sock_path, sizeof(sock_path),
++			"%s/omarchy-shell-display-%s.sock", runtime, disp);
++		if (n <= 0 || (size_t)n >= sizeof(sock_path)) {
++			return false;
++		}
++	}
++
++	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd < 0) {
++		return false;
++	}
++	struct sockaddr_un addr;
++	memset(&addr, 0, sizeof(addr));
++	addr.sun_family = AF_UNIX;
++	if (strlen(sock_path) >= sizeof(addr.sun_path)) {
++		close(fd);
++		return false;
++	}
++	strcpy(addr.sun_path, sock_path);
++
++	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
++		close(fd);
++		return false;
++	}
++	static const char msg[] = "omarchy.workspaces\x1frefresh\x1e";
++	ssize_t w = send(fd, msg, sizeof(msg) - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
++	close(fd);
++	return w == (ssize_t)(sizeof(msg) - 1);
++}
++
++static void
++notify_shell_now(void)
++{
++	if (!ctl_started) {
++		return;
++	}
++	if (try_direct_shell_notify()) {
++		return;
++	}
++	if (access("/usr/bin/omarchy-shell", X_OK) == 0) {
++		spawn_async_no_shell("omarchy-shell -q omarchy.workspaces refresh");
++	}
++}
++
++static int
++handle_notify_debounce(void *data)
++{
++	(void)data;
++	notify_shell_now();
++	return 0;
++}
++
++static void
++notify_shell(bool immediate)
++{
++	if (!ctl_started) {
++		return;
++	}
++	if (immediate) {
++		if (notify_debounce_timer) {
++			wl_event_source_timer_update(notify_debounce_timer, 0);
++		}
++		notify_shell_now();
++		return;
++	}
++	if (!notify_debounce_timer && server.wl_event_loop) {
++		notify_debounce_timer = wl_event_loop_add_timer(
++			server.wl_event_loop, handle_notify_debounce, NULL);
++	}
++	if (notify_debounce_timer) {
++		wl_event_source_timer_update(notify_debounce_timer,
++			OMARCHY_NOTIFY_DEBOUNCE_MS);
++	}
++}
++
++/* ---------- Opacity ---------- */
++
++static void
++set_node_tree_opacity(struct wlr_scene_node *node, float alpha)
++{
++	if (!node) {
++		return;
++	}
++	if (node->type == WLR_SCENE_NODE_BUFFER) {
++		struct wlr_scene_buffer *buf = wlr_scene_buffer_from_node(node);
++		if (fabsf(buf->opacity - alpha) > 0.001f) {
++			wlr_scene_buffer_set_opacity(buf, alpha);
++		}
++		return;
++	}
++	if (node->type == WLR_SCENE_NODE_TREE) {
++		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
++		struct wlr_scene_node *child;
++		wl_list_for_each(child, &tree->children, link) {
++			set_node_tree_opacity(child, alpha);
++		}
++	}
++}
++
++static void
++apply_view_opacity(struct view *view)
++{
++	if (!view || !view->scene_tree || !view->mapped) {
++		return;
++	}
++	if (server.input_mode == LAB_INPUT_STATE_OVERVIEW) {
++		return;
++	}
++	float alpha = 1.0f;
++	if (style.window_opacity < 100 && view != server.active_view
++			&& !view->fullscreen) {
++		alpha = (float)style.window_opacity / 100.0f;
++		if (alpha < 0.5f) {
++			alpha = 0.5f;
++		}
++		if (alpha > 1.0f) {
++			alpha = 1.0f;
++		}
++	}
++	set_node_tree_opacity(&view->scene_tree->node, alpha);
++}
++
++static void
++refresh_all_opacities(void)
++{
++	if (server.input_mode == LAB_INPUT_STATE_OVERVIEW) {
++		return;
++	}
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (view->mapped) {
++			apply_view_opacity(view);
++		}
++	}
++}
++
++/* ---------- Layout engine ---------- */
++
++static bool
++view_is_layoutable(struct view *view)
++{
++	if (!view || !view->mapped || view->minimized || view->fullscreen) {
++		return false;
++	}
++	if (view->type != LAB_XDG_SHELL_VIEW) {
++		return false;
++	}
++	if (view->layer != VIEW_LAYER_NORMAL || view->visible_on_all_workspaces) {
++		return false;
++	}
++	if (view->shaded || view->omarchy_floating_override) {
++		return false;
++	}
++	if (!view_is_focusable(view) || view_is_modal_dialog(view)) {
++		return false;
++	}
++	if (view->impl && view->impl->get_parent && view->impl->get_parent(view)) {
++		return false;
++	}
++	if (server.grabbed_view == view) {
++		return false;
++	}
++	if (view->surface) {
++		struct wlr_xdg_toplevel *toplevel =
++			wlr_xdg_toplevel_try_from_wlr_surface(view->surface);
++		if (toplevel) {
++			struct wlr_xdg_toplevel_state *st = &toplevel->current;
++			if (st->min_width > 0 && st->min_width == st->max_width
++					&& st->min_height > 0 && st->min_height == st->max_height) {
++				return false;
++			}
++		}
++	}
++	return true;
++}
++
++static uint64_t
++view_layout_order(const struct view *v)
++{
++	return v->omarchy_order ? v->omarchy_order : v->creation_id;
++}
++
++static int
++compare_views_by_creation_id(const void *a, const void *b)
++{
++	const struct view *va = *(const struct view *const *)a;
++	const struct view *vb = *(const struct view *const *)b;
++	uint64_t oa = view_layout_order(va);
++	uint64_t ob = view_layout_order(vb);
++	if (oa < ob) {
++		return -1;
++	}
++	if (oa > ob) {
++		return 1;
++	}
++	if (va->creation_id < vb->creation_id) {
++		return -1;
++	}
++	if (va->creation_id > vb->creation_id) {
++		return 1;
++	}
++	return 0;
++}
++
++static size_t
++collect_workspace_views(struct workspace *ws, struct view **out, size_t max_views)
++{
++	size_t count = 0;
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (view->workspace != ws) {
++			continue;
++		}
++		if (!view_is_layoutable(view)) {
++			continue;
++		}
++		if (count < max_views) {
++			out[count++] = view;
++		}
++	}
++	if (count > 1) {
++		qsort(out, count, sizeof(out[0]), compare_views_by_creation_id);
++	}
++	return count;
++}
++
++static struct output *
++pick_layout_output(struct view **views, size_t count)
++{
++	for (size_t i = 0; i < count; i++) {
++		if (output_is_usable(views[i]->output)) {
++			return views[i]->output;
++		}
++	}
++	struct output *out = output_nearest_to_cursor();
++	if (output_is_usable(out)) {
++		return out;
++	}
++	struct output *o;
++	wl_list_for_each(o, &server.outputs, link) {
++		if (output_is_usable(o)) {
++			return o;
++		}
++	}
++	return NULL;
++}
++
++static void
++save_floating_geometry_if_needed(struct view *view)
++{
++	if (!view || view->omarchy_managed) {
++		return;
++	}
++	if (!view->omarchy_has_saved_geo) {
++		view->omarchy_saved_maximized = view->maximized;
++		if (view->maximized != VIEW_AXIS_NONE
++				&& !wlr_box_empty(&view->natural_geometry)) {
++			view->omarchy_saved_geo = view->natural_geometry;
++		} else if (!wlr_box_empty(&view->pending)) {
++			view->omarchy_saved_geo = view->pending;
++		} else if (!wlr_box_empty(&view->current)) {
++			view->omarchy_saved_geo = view->current;
++		}
++		view->omarchy_has_saved_geo = true;
++	}
++	view->omarchy_managed = true;
++	if (view->maximized != VIEW_AXIS_NONE) {
++		view_set_maximized(view, VIEW_AXIS_NONE);
++	}
++	if (view_is_tiled(view)) {
++		view_set_untiled(view);
++	}
++}
++
++static void
++place_view_in_outer_slot(struct view *view, struct output *output,
++		struct wlr_box slot, bool position_only)
++{
++	if (output_is_usable(output) && view->output != output) {
++		view_set_output(view, output);
++	}
++	struct border m = ssd_thickness(view);
++	int w = slot.width - m.left - m.right;
++	int h = slot.height - m.top - m.bottom;
++	if (w < 80) {
++		w = 80;
++	}
++	if (h < 40) {
++		h = 40;
++	}
++	struct wlr_box geo = {
++		.x = slot.x + m.left,
++		.y = slot.y + m.top,
++		.width = position_only && view->pending.width > 0 ? view->pending.width : w,
++		.height = position_only && view->pending.height > 0 ? view->pending.height : h,
++	};
++	if (wlr_box_equal(&view->pending, &geo) && wlr_box_equal(&view->current, &geo)) {
++		return;
++	}
++	bool prev_adjusting = view->adjusting_for_layout_change;
++	view->adjusting_for_layout_change = true;
++	view_move_resize(view, geo);
++	view->adjusting_for_layout_change = prev_adjusting;
++}
++
++static void
++restore_windowed_workspace(struct workspace *ws)
++{
++	if (ws->scroll_timer) {
++		wl_event_source_timer_update(ws->scroll_timer, 0);
++	}
++	ws->scroll_animating = false;
++	ws->scroll_initialized = false;
++
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (view->workspace != ws || !view->omarchy_managed) {
++			continue;
++		}
++		view->omarchy_managed = false;
++		if (!view->mapped || view->fullscreen || view->minimized) {
++			continue;
++		}
++		if (view->omarchy_has_saved_geo) {
++			struct wlr_box saved = view->omarchy_saved_geo;
++			enum view_axis saved_max = view->omarchy_saved_maximized;
++			view->omarchy_has_saved_geo = false;
++			if (saved_max != VIEW_AXIS_NONE) {
++				if (!wlr_box_empty(&saved)) {
++					view->natural_geometry = saved;
++				}
++				view_maximize(view, saved_max);
++			} else if (!wlr_box_empty(&saved)) {
++				view_move_resize(view, saved);
++			}
++		}
++	}
++}
++
++static void
++apply_tiling_layout(struct workspace *ws, struct output *output,
++		struct view **views, size_t n)
++{
++	if (ws->scroll_timer) {
++		wl_event_source_timer_update(ws->scroll_timer, 0);
++	}
++	ws->scroll_animating = false;
++
++	struct wlr_box u = output_usable_area_in_layout_coords(output);
++	if (u.width <= 0 || u.height <= 0 || n == 0) {
++		return;
++	}
++
++	int gap = style.window_gaps ? OMARCHY_GAP_PX : 0;
++	int inner_h = u.height - 2 * gap;
++	int inner_w = u.width - 2 * gap;
++	if (inner_h < 100 || inner_w < 120) {
++		gap = 0;
++		inner_h = u.height;
++		inner_w = u.width;
++	}
++
++	for (size_t i = 0; i < n; i++) {
++		save_floating_geometry_if_needed(views[i]);
++	}
++
++	if (n == 1) {
++		int w = style.one_window_ratio
++			? round_to_int((double)inner_w * 0.78)
++			: inner_w;
++		int x = u.x + (u.width - w) / 2;
++		struct wlr_box slot = {
++			.x = x,
++			.y = u.y + gap,
++			.width = w,
++			.height = inner_h,
++		};
++		place_view_in_outer_slot(views[0], output, slot, false);
++		return;
++	}
++
++	bool portrait = u.height > u.width;
++
++	if (portrait) {
++		if (n == 2) {
++			int total_h = u.height - 3 * gap;
++			int top_h = total_h / 2;
++			int bot_h = total_h - top_h;
++			struct wlr_box top = {
++				.x = u.x + gap,
++				.y = u.y + gap,
++				.width = inner_w,
++				.height = top_h,
++			};
++			struct wlr_box bot = {
++				.x = u.x + gap,
++				.y = u.y + 2 * gap + top_h,
++				.width = inner_w,
++				.height = bot_h,
++			};
++			place_view_in_outer_slot(views[0], output, top, false);
++			place_view_in_outer_slot(views[1], output, bot, false);
++			return;
++		}
++
++		/* Portrait 3+ windows: 55% top master + 45% bottom horizontal stack */
++		int total_h = u.height - 3 * gap;
++		int master_h = round_to_int((double)total_h * 0.55);
++		int stack_h = total_h - master_h;
++		if (master_h < 80 || stack_h < 60) {
++			master_h = total_h / 2;
++			stack_h = total_h - master_h;
++		}
++		struct wlr_box master = {
++			.x = u.x + gap,
++			.y = u.y + gap,
++			.width = inner_w,
++			.height = master_h,
++		};
++		place_view_in_outer_slot(views[0], output, master, false);
++
++		size_t m = n - 1;
++		int stack_gap = gap;
++		int avail_w = u.width - (int)(m + 1) * stack_gap;
++		if (avail_w < (int)m * 80 && stack_gap > 0) {
++			stack_gap = 0;
++			avail_w = u.width;
++		}
++		int base_w = avail_w / (int)m;
++		if (base_w < 80) {
++			base_w = 80;
++		}
++		int cur_x = u.x + stack_gap;
++		int stack_y = u.y + 2 * gap + master_h;
++		for (size_t k = 0; k < m; k++) {
++			int cell_w = (k + 1 == m)
++				? (u.x + u.width - stack_gap - cur_x)
++				: base_w;
++			if (cell_w < 80) {
++				cell_w = 80;
++			}
++			struct wlr_box cell = {
++				.x = cur_x,
++				.y = stack_y,
++				.width = cell_w,
++				.height = stack_h,
++			};
++			place_view_in_outer_slot(views[k + 1], output, cell, false);
++			cur_x += cell_w + stack_gap;
++		}
++		return;
++	}
++
++	if (n == 2) {
++		int total_w = u.width - 3 * gap;
++		int left_w = total_w / 2;
++		int right_w = total_w - left_w;
++		struct wlr_box left = {
++			.x = u.x + gap,
++			.y = u.y + gap,
++			.width = left_w,
++			.height = inner_h,
++		};
++		struct wlr_box right = {
++			.x = u.x + 2 * gap + left_w,
++			.y = u.y + gap,
++			.width = right_w,
++			.height = inner_h,
++		};
++		place_view_in_outer_slot(views[0], output, left, false);
++		place_view_in_outer_slot(views[1], output, right, false);
++		return;
++	}
++
++	/* Landscape 3+ windows: 55% left master + vertically stacked right column (45%) */
++	int total_w = u.width - 3 * gap;
++	int master_w = round_to_int((double)total_w * 0.55);
++	int stack_w = total_w - master_w;
++	struct wlr_box master = {
++		.x = u.x + gap,
++		.y = u.y + gap,
++		.width = master_w,
++		.height = inner_h,
++	};
++	place_view_in_outer_slot(views[0], output, master, false);
++
++	size_t m = n - 1;
++	int stack_gap = gap;
++	int avail_h = u.height - (int)(m + 1) * stack_gap;
++	if (avail_h < (int)m * 40 && stack_gap > 0) {
++		stack_gap = 0;
++		avail_h = u.height;
++	}
++	int base_h = avail_h / (int)m;
++	if (base_h < 40) {
++		base_h = 40;
++	}
++	int cur_y = u.y + stack_gap;
++	int bottom_limit = u.y + u.height - stack_gap;
++	for (size_t k = 0; k < m; k++) {
++		int rem = bottom_limit - cur_y;
++		int cell_h = (k + 1 == m) ? rem : base_h;
++		if (cell_h > rem && rem >= 40) {
++			cell_h = rem;
++		}
++		if (cell_h < 40) {
++			cell_h = 40;
++		}
++		struct wlr_box cell = {
++			.x = u.x + 2 * gap + master_w,
++			.y = cur_y,
++			.width = stack_w,
++			.height = cell_h,
++		};
++		place_view_in_outer_slot(views[k + 1], output, cell, false);
++		cur_y += cell_h + stack_gap;
++	}
++}
++
++static void
++scrolling_compute_metrics(const struct wlr_box *u, size_t n,
++		int *out_gap, int *out_col_w, int *out_col_h)
++{
++	int gap = style.window_gaps ? OMARCHY_GAP_PX : 0;
++	int avail_w = u->width - 2 * gap;
++	int col_h = u->height - 2 * gap;
++	if (col_h < 100 || avail_w < 160) {
++		gap = 0;
++		avail_w = u->width;
++		col_h = u->height;
++	}
++	double ratio = 0.76;
++	if (n == 1) {
++		ratio = style.one_window_ratio ? 0.78 : 0.96;
++	}
++	int col_w = round_to_int((double)avail_w * ratio);
++	if (col_w < 160) {
++		col_w = avail_w;
++	}
++	*out_gap = gap;
++	*out_col_w = col_w;
++	*out_col_h = col_h;
++}
++
++static void
++scrolling_position_views(struct workspace *ws, struct output *output,
++		struct view **views, size_t n, bool position_only)
++{
++	struct wlr_box u = output_usable_area_in_layout_coords(output);
++	if (u.width <= 0 || u.height <= 0 || n == 0) {
++		return;
++	}
++	int gap = 0, col_w = 0, col_h = 0;
++	scrolling_compute_metrics(&u, n, &gap, &col_w, &col_h);
++	double step = (double)(col_w + gap);
++
++	for (size_t i = 0; i < n; i++) {
++		double strip_x = (double)i * step;
++		int sx = u.x + round_to_int(strip_x - ws->scroll_x);
++		struct wlr_box slot = {
++			.x = sx,
++			.y = u.y + gap,
++			.width = col_w,
++			.height = col_h,
++		};
++		place_view_in_outer_slot(views[i], output, slot, position_only);
++	}
++}
++
++static int
++handle_scroll_tick(void *data)
++{
++	struct workspace *ws = data;
++	if (!ws || ws->omarchy_mode != OMARCHY_WS_SCROLLING || !ws->scroll_animating) {
++		return 0;
++	}
++
++	uint64_t now = now_monotonic_ms();
++	uint64_t elapsed = (now >= ws->scroll_start_ms) ? (now - ws->scroll_start_ms) : 0;
++	double dur = ws->scroll_duration_ms > 0 ? (double)ws->scroll_duration_ms : 1.0;
++	double t = (double)elapsed / dur;
++	if (t >= 1.0 || !style.animations) {
++		ws->scroll_x = ws->scroll_target_x;
++		ws->scroll_animating = false;
++	} else {
++		double inv = 1.0 - t;
++		double ease = 1.0 - inv * inv * inv; /* cubic ease-out */
++		ws->scroll_x = ws->scroll_start_x
++			+ (ws->scroll_target_x - ws->scroll_start_x) * ease;
++	}
++
++	struct view *views[OMARCHY_MAX_LAYOUT_VIEWS];
++	size_t n = collect_workspace_views(ws, views, OMARCHY_MAX_LAYOUT_VIEWS);
++	struct output *output = pick_layout_output(views, n);
++	if (output && n > 0 && !layout_in_progress) {
++		layout_in_progress = true;
++		scrolling_position_views(ws, output, views, n, true);
++		layout_in_progress = false;
++		wlr_output_schedule_frame(output->wlr_output);
++	}
++
++	if (ws->scroll_animating && ws->scroll_timer) {
++		wl_event_source_timer_update(ws->scroll_timer, OMARCHY_SCROLL_TICK_MS);
++	}
++	return 0;
++}
++
++static void
++apply_scrolling_layout(struct workspace *ws, struct output *output,
++		struct view **views, size_t n, bool animate_scroll)
++{
++	struct wlr_box u = output_usable_area_in_layout_coords(output);
++	if (u.width <= 0 || u.height <= 0 || n == 0) {
++		ws->scroll_animating = false;
++		ws->scroll_initialized = false;
++		if (ws->scroll_timer) {
++			wl_event_source_timer_update(ws->scroll_timer, 0);
++		}
++		return;
++	}
++
++	for (size_t i = 0; i < n; i++) {
++		save_floating_geometry_if_needed(views[i]);
++	}
++
++	int gap = 0, col_w = 0, col_h = 0;
++	scrolling_compute_metrics(&u, n, &gap, &col_w, &col_h);
++	double step = (double)(col_w + gap);
++
++	size_t focus_idx = 0;
++	bool found = false;
++	for (size_t i = 0; i < n; i++) {
++		if (views[i] == server.active_view) {
++			focus_idx = i;
++			found = true;
++			break;
++		}
++	}
++	if (!found && ws->scroll_focused_id != 0) {
++		for (size_t i = 0; i < n; i++) {
++			if (views[i]->creation_id == ws->scroll_focused_id) {
++				focus_idx = i;
++				found = true;
++				break;
++			}
++		}
++	}
++	ws->scroll_focused_id = views[focus_idx]->creation_id;
++
++	double target = (double)focus_idx * step - (double)(u.width - col_w) / 2.0;
++	ws->scroll_target_x = target;
++
++	if (!ws->scroll_initialized || !animate_scroll || !style.animations
++			|| fabs(target - ws->scroll_x) < 1.0) {
++		ws->scroll_x = target;
++		ws->scroll_animating = false;
++		ws->scroll_initialized = true;
++		if (ws->scroll_timer) {
++			wl_event_source_timer_update(ws->scroll_timer, 0);
++		}
++		scrolling_position_views(ws, output, views, n, false);
++		return;
++	}
++
++	ws->scroll_start_x = ws->scroll_x;
++	ws->scroll_start_ms = now_monotonic_ms();
++	ws->scroll_duration_ms = OMARCHY_SCROLL_ANIM_MS;
++	ws->scroll_animating = true;
++
++	scrolling_position_views(ws, output, views, n, false);
++
++	if (!ws->scroll_timer && server.wl_event_loop) {
++		ws->scroll_timer = wl_event_loop_add_timer(
++			server.wl_event_loop, handle_scroll_tick, ws);
++	}
++	if (ws->scroll_timer) {
++		wl_event_source_timer_update(ws->scroll_timer, OMARCHY_SCROLL_TICK_MS);
++	}
++}
++
++static void
++apply_workspace_layout(struct workspace *ws, bool animate_scroll)
++{
++	if (!ws || layout_in_progress) {
++		return;
++	}
++	layout_in_progress = true;
++
++	if (ws->omarchy_mode == OMARCHY_WS_WINDOWED) {
++		restore_windowed_workspace(ws);
++		layout_in_progress = false;
++		return;
++	}
++
++	struct view *views[OMARCHY_MAX_LAYOUT_VIEWS];
++	size_t n = collect_workspace_views(ws, views, OMARCHY_MAX_LAYOUT_VIEWS);
++	struct output *output = pick_layout_output(views, n);
++	if (output && n > 0) {
++		if (ws->omarchy_mode == OMARCHY_WS_TILING) {
++			apply_tiling_layout(ws, output, views, n);
++		} else if (ws->omarchy_mode == OMARCHY_WS_SCROLLING) {
++			apply_scrolling_layout(ws, output, views, n, animate_scroll);
++		}
++	} else if (n == 0) {
++		ws->scroll_animating = false;
++		ws->scroll_initialized = false;
++		if (ws->scroll_timer) {
++			wl_event_source_timer_update(ws->scroll_timer, 0);
++		}
++	}
++
++	layout_in_progress = false;
++}
++
++static void
++apply_all_workspaces_layout(bool animate_scroll)
++{
++	struct workspace *ws;
++	wl_list_for_each(ws, &server.workspaces.all, link) {
++		if (ws->omarchy_mode != OMARCHY_WS_WINDOWED) {
++			apply_workspace_layout(ws, animate_scroll);
++		}
++	}
++}
++
++/* ---------- Live style application ---------- */
++
++static void
++apply_style_to_rc(void)
++{
++	rc.corner_radius = style.window_corners;
++	rc.rotation_animation = style.animations;
++	rc.hide_maximized_window_titlebar = !style.window_titlebars;
++}
++
++static void
++apply_live_corners(void)
++{
++	rc.corner_radius = style.window_corners;
++	if (!rc.theme) {
++		return;
++	}
++	theme_finish(rc.theme);
++	theme_init(rc.theme, rc.theme_name);
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		view_reload_ssd(view);
++	}
++	refresh_all_opacities();
++}
++
++static void
++apply_live_titlebars(void)
++{
++	rc.hide_maximized_window_titlebar = !style.window_titlebars;
++	enum lab_ssd_mode target = omarchy_default_ssd_mode();
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (view->fullscreen || view->shaded) {
++			continue;
++		}
++		if (view->ssd_mode != LAB_SSD_MODE_NONE || view_wants_decorations(view)) {
++			if (view->ssd_mode != target) {
++				view_set_ssd_mode(view, target);
++			} else if (view->ssd) {
++				ssd_set_titlebar(view->ssd, view_titlebar_visible(view));
++			}
++		}
++	}
++	desktop_arrange_all_views();
++	apply_all_workspaces_layout(false);
++	refresh_all_opacities();
++}
++
++/* ---------- Public Hooks ---------- */
++
++void
++omarchy_layout_pre_theme_init(void)
++{
++	if (!style_loaded) {
++		load_style_from_disk();
++	}
++	apply_style_to_rc();
++}
++
++bool
++omarchy_animations_enabled(void)
++{
++	return style.animations;
++}
++
++enum lab_ssd_mode
++omarchy_default_ssd_mode(void)
++{
++	return style.window_titlebars ? LAB_SSD_MODE_FULL : LAB_SSD_MODE_BORDER;
++}
++
++void
++omarchy_layout_on_workspace_init(struct workspace *ws)
++{
++	if (!ws) {
++		return;
++	}
++	if (!style_loaded) {
++		load_style_from_disk();
++	}
++	int id = workspace_index_1based(ws);
++	enum omarchy_ws_mode loaded;
++	if (id > 0 && load_mode_file(id, &loaded)) {
++		ws->omarchy_mode = loaded;
++		ws->omarchy_mode_explicit = true;
++	} else {
++		ws->omarchy_mode = style.default_layout;
++		ws->omarchy_mode_explicit = false;
++	}
++	ws->scroll_x = 0.0;
++	ws->scroll_target_x = 0.0;
++	ws->scroll_start_x = 0.0;
++	ws->scroll_start_ms = 0;
++	ws->scroll_duration_ms = OMARCHY_SCROLL_ANIM_MS;
++	ws->scroll_animating = false;
++	ws->scroll_initialized = false;
++	ws->scroll_focused_id = 0;
++	ws->scroll_timer = NULL;
++}
++
++void
++omarchy_layout_on_workspace_destroy(struct workspace *ws)
++{
++	if (!ws) {
++		return;
++	}
++	if (ws->scroll_timer) {
++		wl_event_source_remove(ws->scroll_timer);
++		ws->scroll_timer = NULL;
++	}
++}
++
++void
++omarchy_layout_on_workspace_switch(struct workspace *target)
++{
++	if (!target) {
++		return;
++	}
++	apply_workspace_layout(target, false);
++	refresh_all_opacities();
++	notify_shell(true);
++}
++
++void
++omarchy_layout_on_view_map(struct view *view)
++{
++	if (!view || !view->workspace) {
++		return;
++	}
++	struct workspace *ws = view->workspace;
++	if (ws->omarchy_mode == OMARCHY_WS_WINDOWED) {
++		if (!view->been_mapped && view_is_layoutable(view)) {
++			if (style.maximize_windows) {
++				if (view->maximized != VIEW_AXIS_BOTH) {
++					view_maximize(view, VIEW_AXIS_BOTH);
++				}
++			} else if (view->maximized == VIEW_AXIS_NONE
++					&& output_is_usable(view->output)) {
++				struct wlr_box usable =
++					output_usable_area_in_layout_coords(view->output);
++				view_center(view, &usable);
++			}
++		}
++	} else {
++		apply_workspace_layout(ws, true);
++	}
++	refresh_all_opacities();
++	notify_shell(false);
++}
++
++void
++omarchy_layout_on_view_unmap(struct view *view)
++{
++	if (!view || !view->workspace) {
++		return;
++	}
++	apply_workspace_layout(view->workspace, true);
++	refresh_all_opacities();
++	notify_shell(false);
++}
++
++void
++omarchy_layout_on_view_focus(struct view *view)
++{
++	refresh_all_opacities();
++	if (!view || !view->mapped || !view->workspace) {
++		return;
++	}
++	if (view->workspace->omarchy_mode == OMARCHY_WS_SCROLLING
++			&& view_is_layoutable(view)) {
++		apply_workspace_layout(view->workspace, true);
++	}
++}
++
++void
++omarchy_layout_on_view_commit(struct view *view)
++{
++	if (!view || !view->mapped || !view->scene_tree) {
++		return;
++	}
++	if (server.input_mode == LAB_INPUT_STATE_OVERVIEW) {
++		return;
++	}
++	if (style.window_opacity < 100 && view != server.active_view
++			&& !view->fullscreen) {
++		apply_view_opacity(view);
++	}
++}
++
++void
++omarchy_layout_on_interactive_finish(struct view *view)
++{
++	if (!view || !view->mapped || !view->workspace || layout_in_progress) {
++		return;
++	}
++	struct workspace *ws = view->workspace;
++	if (ws->omarchy_mode != OMARCHY_WS_TILING
++			&& ws->omarchy_mode != OMARCHY_WS_SCROLLING) {
++		return;
++	}
++	if (!view_is_layoutable(view)) {
++		return;
++	}
++	if (view->maximized != VIEW_AXIS_NONE) {
++		view_set_maximized(view, VIEW_AXIS_NONE);
++	}
++	if (view_is_tiled(view)) {
++		view_set_untiled(view);
++	}
++	if (ws->omarchy_mode == OMARCHY_WS_TILING) {
++		int drop_x = view->current.x + view->current.width / 2;
++		int drop_y = view->current.y + view->current.height / 2;
++		if (server.seat.cursor) {
++			drop_x = round_to_int(server.seat.cursor->x);
++			drop_y = round_to_int(server.seat.cursor->y);
++		}
++		struct view *views[OMARCHY_MAX_LAYOUT_VIEWS];
++		size_t n = collect_workspace_views(ws, views, OMARCHY_MAX_LAYOUT_VIEWS);
++		for (size_t i = 0; i < n; i++) {
++			struct view *other = views[i];
++			if (other == view) {
++				continue;
++			}
++			if (wlr_box_contains_point(&other->current, drop_x, drop_y)) {
++				uint64_t oa = view_layout_order(view);
++				uint64_t ob = view_layout_order(other);
++				view->omarchy_order = ob;
++				other->omarchy_order = oa;
++				break;
++			}
++		}
++	}
++	apply_workspace_layout(ws, ws->omarchy_mode == OMARCHY_WS_SCROLLING);
++	refresh_all_opacities();
++}
++
++void
++omarchy_layout_on_view_fullscreen(struct view *view)
++{
++	if (!view || !view->workspace) {
++		return;
++	}
++	apply_workspace_layout(view->workspace, false);
++	refresh_all_opacities();
++}
++
++void
++omarchy_layout_on_view_minimize(struct view *view)
++{
++	if (!view || !view->workspace) {
++		return;
++	}
++	apply_workspace_layout(view->workspace, true);
++	refresh_all_opacities();
++	notify_shell(false);
++}
++
++void
++omarchy_layout_on_view_workspace_change(struct view *view,
++		struct workspace *old_ws, struct workspace *new_ws)
++{
++	if (!view || !view->mapped || layout_in_progress) {
++		return;
++	}
++	if (old_ws) {
++		apply_workspace_layout(old_ws, false);
++	}
++	if (new_ws) {
++		apply_workspace_layout(new_ws, true);
++	}
++	refresh_all_opacities();
++	notify_shell(false);
++}
++
++void
++omarchy_layout_on_usable_area_change(void)
++{
++	apply_all_workspaces_layout(false);
++}
++
++void
++omarchy_layout_on_overview_closed(void)
++{
++	refresh_all_opacities();
++}
++
++void
++omarchy_layout_set_workspace_mode(struct workspace *ws, enum omarchy_ws_mode mode)
++{
++	if (!ws) {
++		return;
++	}
++	int id = workspace_index_1based(ws);
++	ws->omarchy_mode = mode;
++	ws->omarchy_mode_explicit = true;
++	if (id > 0) {
++		save_mode_file(id, mode);
++	}
++	apply_workspace_layout(ws, false);
++	refresh_all_opacities();
++	notify_shell(true);
++}
++
++void
++omarchy_layout_cycle_workspace(struct workspace *ws)
++{
++	if (!ws) {
++		ws = server.workspaces.current;
++	}
++	if (!ws) {
++		return;
++	}
++	enum omarchy_ws_mode next;
++	switch (ws->omarchy_mode) {
++	case OMARCHY_WS_TILING:
++		next = OMARCHY_WS_SCROLLING;
++		break;
++	case OMARCHY_WS_SCROLLING:
++		next = OMARCHY_WS_WINDOWED;
++		break;
++	case OMARCHY_WS_WINDOWED:
++	default:
++		next = OMARCHY_WS_TILING;
++		break;
++	}
++	omarchy_layout_set_workspace_mode(ws, next);
++}
++
++void
++omarchy_layout_scroll_step(int delta)
++{
++	struct workspace *ws = server.workspaces.current;
++	if (!ws || ws->omarchy_mode != OMARCHY_WS_SCROLLING || delta == 0) {
++		return;
++	}
++	struct view *views[OMARCHY_MAX_LAYOUT_VIEWS];
++	size_t n = collect_workspace_views(ws, views, OMARCHY_MAX_LAYOUT_VIEWS);
++	if (n == 0) {
++		return;
++	}
++	size_t cur = 0;
++	bool found = false;
++	for (size_t i = 0; i < n; i++) {
++		if (views[i] == server.active_view) {
++			cur = i;
++			found = true;
++			break;
++		}
++	}
++	if (!found && ws->scroll_focused_id != 0) {
++		for (size_t i = 0; i < n; i++) {
++			if (views[i]->creation_id == ws->scroll_focused_id) {
++				cur = i;
++				break;
++			}
++		}
++	}
++
++	int target_idx = (int)cur + (delta > 0 ? 1 : -1);
++	if (target_idx < 0) {
++		target_idx = 0;
++	}
++	if (target_idx >= (int)n) {
++		target_idx = (int)n - 1;
++	}
++	struct view *target_view = views[target_idx];
++	ws->scroll_focused_id = target_view->creation_id;
++	if (target_view != server.active_view) {
++		desktop_focus_view(target_view, true);
++	}
++	apply_workspace_layout(ws, true);
++}
++
++/* ---------- Non-blocking Unix Control Socket ---------- */
++
++static int
++count_workspace_windows(struct workspace *ws)
++{
++	int count = 0;
++	struct view *view;
++	wl_list_for_each(view, &server.views, link) {
++		if (view->mapped && !view->minimized && view->workspace == ws) {
++			count++;
++		}
++	}
++	return count;
++}
++
++static size_t
++build_status_json(char *buf, size_t cap)
++{
++	int active_id = workspace_index_1based(server.workspaces.current);
++	int total = (int)wl_list_length(&server.workspaces.all);
++	size_t pos = 0;
++
++	int n = snprintf(buf + pos, cap - pos,
++		"{\"active\":%d,\"count\":%d,\"default\":\"%s\",\"workspaces\":[",
++		active_id > 0 ? active_id : 1,
++		total,
++		omarchy_mode_to_str(style.default_layout));
++	if (n < 0 || (size_t)n >= cap - pos) {
++		return 0;
++	}
++	pos += (size_t)n;
++
++	int id = 0;
++	struct workspace *ws;
++	wl_list_for_each(ws, &server.workspaces.all, link) {
++		id++;
++		n = snprintf(buf + pos, cap - pos,
++			"%s{\"id\":%d,\"mode\":\"%s\",\"windows\":%d}",
++			id > 1 ? "," : "",
++			id,
++			omarchy_mode_to_str(ws->omarchy_mode),
++			count_workspace_windows(ws));
++		if (n < 0 || (size_t)n >= cap - pos) {
++			return 0;
++		}
++		pos += (size_t)n;
++	}
++
++	n = snprintf(buf + pos, cap - pos,
++		"],\"style\":{\"default_layout\":\"%s\",\"window_gaps\":%s,"
++		"\"window_corners\":%d,\"window_titlebars\":%s,"
++		"\"window_opacity\":%d,\"one_window_ratio\":%s,"
++		"\"maximize_windows\":%s,\"animations\":%s,"
++		"\"hide_dock_on_tiled\":%s}}\n",
++		omarchy_mode_to_str(style.default_layout),
++		style.window_gaps ? "true" : "false",
++		style.window_corners,
++		style.window_titlebars ? "true" : "false",
++		style.window_opacity,
++		style.one_window_ratio ? "true" : "false",
++		style.maximize_windows ? "true" : "false",
++		style.animations ? "true" : "false",
++		style.hide_dock_on_tiled ? "true" : "false");
++	if (n < 0 || (size_t)n >= cap - pos) {
++		return 0;
++	}
++	pos += (size_t)n;
++	return pos;
++}
++
++static size_t
++ctl_reply_str(char *out, size_t cap, const char *msg)
++{
++	int n = snprintf(out, cap, "%s\n", msg);
++	if (n < 0) {
++		return 0;
++	}
++	return (size_t)n < cap ? (size_t)n : cap - 1;
++}
++
++static size_t
++handle_set_style(const char *key, const char *val, char *out, size_t cap)
++{
++	if (!key || !val || !*key || !*val) {
++		return ctl_reply_str(out, cap, "error missing key or value");
++	}
++	if (!strcmp(key, "default_layout")) {
++		enum omarchy_ws_mode mode;
++		if (!omarchy_mode_parse(val, &mode)) {
++			return ctl_reply_str(out, cap, "error invalid layout mode");
++		}
++		style.default_layout = mode;
++		save_mode_file(0, mode);
++		save_style_to_disk();
++		struct workspace *ws;
++		wl_list_for_each(ws, &server.workspaces.all, link) {
++			if (!ws->omarchy_mode_explicit) {
++				ws->omarchy_mode = mode;
++				apply_workspace_layout(ws, false);
++			}
++		}
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(key, "window_gaps")) {
++		bool b;
++		if (!parse_bool_arg(val, &b)) {
++			return ctl_reply_str(out, cap, "error invalid bool");
++		}
++		style.window_gaps = b;
++		save_style_to_disk();
++		apply_all_workspaces_layout(false);
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(key, "window_corners")) {
++		int r = -1;
++		if (!strcasecmp(val, "sharp")) {
++			r = 0;
++		} else if (!strcasecmp(val, "subtle")) {
++			r = 6;
++		} else if (!strcasecmp(val, "rounded")) {
++			r = 12;
++		} else {
++			char *end = NULL;
++			errno = 0;
++			long v = strtol(val, &end, 10);
++			if (errno == 0 && end && *end == '\0' && end != val) {
++				if (v < 0) {
++					v = 0;
++				}
++				if (v > 24) {
++					v = 24;
++				}
++				r = (int)v;
++			}
++		}
++		if (r < 0) {
++			return ctl_reply_str(out, cap, "error invalid corner radius");
++		}
++		style.window_corners = r;
++		save_style_to_disk();
++		apply_live_corners();
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(key, "window_titlebars")) {
++		bool b;
++		if (!parse_bool_arg(val, &b)) {
++			return ctl_reply_str(out, cap, "error invalid bool");
++		}
++		style.window_titlebars = b;
++		save_style_to_disk();
++		apply_live_titlebars();
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(key, "window_opacity")) {
++		int pct = -1;
++		if (!strcasecmp(val, "opaque")) {
++			pct = 100;
++		} else if (!strcasecmp(val, "subtle")) {
++			pct = 95;
++		} else if (!strcasecmp(val, "dim")) {
++			pct = 88;
++		} else {
++			char *end = NULL;
++			errno = 0;
++			long v = strtol(val, &end, 10);
++			if (errno == 0 && end && *end == '\0' && end != val) {
++				if (v < 50) {
++					v = 50;
++				}
++				if (v > 100) {
++					v = 100;
++				}
++				pct = (int)v;
++			}
++		}
++		if (pct < 0) {
++			return ctl_reply_str(out, cap, "error invalid opacity");
++		}
++		style.window_opacity = pct;
++		save_style_to_disk();
++		refresh_all_opacities();
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(key, "one_window_ratio")) {
++		bool b;
++		if (!parse_bool_arg(val, &b)) {
++			return ctl_reply_str(out, cap, "error invalid bool");
++		}
++		style.one_window_ratio = b;
++		save_style_to_disk();
++		apply_all_workspaces_layout(false);
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(key, "maximize_windows")) {
++		bool b;
++		if (!parse_bool_arg(val, &b)) {
++			return ctl_reply_str(out, cap, "error invalid bool");
++		}
++		style.maximize_windows = b;
++		save_style_to_disk();
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(key, "animations")) {
++		bool b;
++		if (!parse_bool_arg(val, &b)) {
++			return ctl_reply_str(out, cap, "error invalid bool");
++		}
++		style.animations = b;
++		rc.rotation_animation = b;
++		save_style_to_disk();
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(key, "hide_dock_on_tiled")) {
++		bool b;
++		if (!parse_bool_arg(val, &b)) {
++			return ctl_reply_str(out, cap, "error invalid bool");
++		}
++		style.hide_dock_on_tiled = b;
++		save_style_to_disk();
++		notify_shell(true);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	return ctl_reply_str(out, cap, "error unknown style key");
++}
++
++static size_t
++ctl_dispatch_command(char *line, char *out, size_t cap)
++{
++	size_t len = strlen(line);
++	while (len > 0 && isspace((unsigned char)line[len - 1])) {
++		line[--len] = '\0';
++	}
++	char *p = line;
++	while (*p && isspace((unsigned char)*p)) {
++		p++;
++	}
++	if (*p == '\0') {
++		return ctl_reply_str(out, cap, "error empty command");
++	}
++
++	char *toks[4] = { NULL, NULL, NULL, NULL };
++	int ntok = 0;
++	while (*p && ntok < 4) {
++		toks[ntok++] = p;
++		while (*p && !isspace((unsigned char)*p)) {
++			p++;
++		}
++		if (*p) {
++			*p++ = '\0';
++			while (*p && isspace((unsigned char)*p)) {
++				p++;
++			}
++		}
++	}
++
++	const char *cmd = toks[0];
++	if (!strcmp(cmd, "status")) {
++		return build_status_json(out, cap);
++	}
++	if (!strcmp(cmd, "switch")) {
++		if (ntok < 2) {
++			return ctl_reply_str(out, cap, "error missing workspace");
++		}
++		int idx = atoi(toks[1]);
++		struct workspace *target = workspace_by_index_1based(idx);
++		if (!target) {
++			return ctl_reply_str(out, cap, "error workspace not found");
++		}
++		if (target == server.workspaces.current) {
++			notify_shell(true);
++		} else {
++			workspaces_switch_to(target, true);
++		}
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(cmd, "cycle")) {
++		struct workspace *target = server.workspaces.current;
++		if (ntok >= 2 && strcmp(toks[1], "active") != 0) {
++			target = workspace_by_index_1based(atoi(toks[1]));
++			if (!target) {
++				return ctl_reply_str(out, cap, "error workspace not found");
++			}
++		}
++		omarchy_layout_cycle_workspace(target);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(cmd, "set-mode")) {
++		if (ntok < 3) {
++			return ctl_reply_str(out, cap, "error usage: set-mode <ws|active> <mode>");
++		}
++		struct workspace *target = !strcmp(toks[1], "active")
++			? server.workspaces.current
++			: workspace_by_index_1based(atoi(toks[1]));
++		if (!target) {
++			return ctl_reply_str(out, cap, "error workspace not found");
++		}
++		enum omarchy_ws_mode mode;
++		if (!omarchy_mode_parse(toks[2], &mode)) {
++			return ctl_reply_str(out, cap, "error invalid mode");
++		}
++		omarchy_layout_set_workspace_mode(target, mode);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(cmd, "set-default")) {
++		if (ntok < 2) {
++			return ctl_reply_str(out, cap, "error usage: set-default <mode>");
++		}
++		return handle_set_style("default_layout", toks[1], out, cap);
++	}
++	if (!strcmp(cmd, "scroll-left")) {
++		omarchy_layout_scroll_step(-1);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(cmd, "scroll-right")) {
++		omarchy_layout_scroll_step(1);
++		return ctl_reply_str(out, cap, "ok");
++	}
++	if (!strcmp(cmd, "set-style")) {
++		if (ntok < 3) {
++			return ctl_reply_str(out, cap, "error usage: set-style <key> <val>");
++		}
++		return handle_set_style(toks[1], toks[2], out, cap);
++	}
++	return ctl_reply_str(out, cap, "error unknown command");
++}
++
++static void
++ctl_client_destroy(struct ctl_client *c)
++{
++	if (!c) {
++		return;
++	}
++	if (c->event_source) {
++		wl_event_source_remove(c->event_source);
++		c->event_source = NULL;
++	}
++	if (c->timeout_source) {
++		wl_event_source_remove(c->timeout_source);
++		c->timeout_source = NULL;
++	}
++	if (c->fd >= 0) {
++		close(c->fd);
++		c->fd = -1;
++	}
++	wl_list_remove(&c->link);
++	if (ctl_client_count > 0) {
++		ctl_client_count--;
++	}
++	free(c);
++}
++
++static int
++handle_ctl_client_timeout(void *data)
++{
++	struct ctl_client *c = data;
++	ctl_client_destroy(c);
++	return 0;
++}
++
++static bool
++ctl_client_flush_write(struct ctl_client *c)
++{
++	while (c->out_sent < c->out_len) {
++		ssize_t w = send(c->fd, c->out + c->out_sent,
++			c->out_len - c->out_sent, MSG_NOSIGNAL | MSG_DONTWAIT);
++		if (w < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			if (errno == EAGAIN) {
++				wl_event_source_fd_update(c->event_source, WL_EVENT_WRITABLE);
++				return false;
++			}
++			return true;
++		}
++		if (w == 0) {
++			return true;
++		}
++		c->out_sent += (size_t)w;
++	}
++	return true;
++}
++
++static int
++handle_ctl_client_io(int fd, uint32_t mask, void *data)
++{
++	(void)fd;
++	struct ctl_client *c = data;
++	if (mask & (WL_EVENT_ERROR | WL_EVENT_HANGUP)) {
++		if (!c->writing && c->in_len > 0) {
++			c->in[c->in_len] = '\0';
++			c->out_len = ctl_dispatch_command(c->in, c->out, sizeof(c->out));
++			c->writing = true;
++			(void)ctl_client_flush_write(c);
++		}
++		ctl_client_destroy(c);
++		return 0;
++	}
++
++	if (c->writing) {
++		if (ctl_client_flush_write(c)) {
++			ctl_client_destroy(c);
++		}
++		return 0;
++	}
++
++	while (c->in_len + 1 < sizeof(c->in)) {
++		ssize_t r = recv(c->fd, c->in + c->in_len,
++			sizeof(c->in) - 1 - c->in_len, MSG_DONTWAIT);
++		if (r < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			if (errno == EAGAIN) {
++				return 0;
++			}
++			ctl_client_destroy(c);
++			return 0;
++		}
++		if (r == 0) {
++			break;
++		}
++		c->in_len += (size_t)r;
++		if (memchr(c->in, '\n', c->in_len) != NULL) {
++			break;
++		}
++	}
++
++	c->in[c->in_len] = '\0';
++	char *nl = strchr(c->in, '\n');
++	if (nl) {
++		*nl = '\0';
++	}
++	c->out_len = ctl_dispatch_command(c->in, c->out, sizeof(c->out));
++	c->out_sent = 0;
++	c->writing = true;
++	if (ctl_client_flush_write(c)) {
++		ctl_client_destroy(c);
++	}
++	return 0;
++}
++
++static int
++handle_ctl_accept(int fd, uint32_t mask, void *data)
++{
++	(void)data;
++	if (mask & (WL_EVENT_ERROR | WL_EVENT_HANGUP)) {
++		return 0;
++	}
++	for (;;) {
++		int cfd = accept(fd, NULL, NULL);
++		if (cfd < 0) {
++			if (errno == EINTR) {
++				continue;
++			}
++			if (errno == EAGAIN) {
++				break;
++			}
++			break;
++		}
++		int flags = fcntl(cfd, F_GETFL, 0);
++		if (flags >= 0) {
++			(void)fcntl(cfd, F_SETFL, flags | O_NONBLOCK);
++		}
++		(void)fcntl(cfd, F_SETFD, FD_CLOEXEC);
++
++		if (ctl_client_count >= OMARCHY_CTL_MAX_CLIENTS) {
++			close(cfd);
++			continue;
++		}
++
++		struct ctl_client *c = znew(*c);
++		c->fd = cfd;
++		wl_list_append(&ctl_clients, &c->link);
++		ctl_client_count++;
++		c->event_source = wl_event_loop_add_fd(server.wl_event_loop, cfd,
++			WL_EVENT_READABLE, handle_ctl_client_io, c);
++		c->timeout_source = wl_event_loop_add_timer(server.wl_event_loop,
++			handle_ctl_client_timeout, c);
++		if (!c->event_source || !c->timeout_source) {
++			ctl_client_destroy(c);
++			continue;
++		}
++		wl_event_source_timer_update(c->timeout_source, OMARCHY_CTL_TIMEOUT_MS);
++	}
++	return 0;
++}
++
++void
++omarchy_layout_ctl_start(void)
++{
++	if (ctl_started) {
++		return;
++	}
++	wl_list_init(&ctl_clients);
++	ctl_client_count = 0;
++
++	const char *runtime = getenv("XDG_RUNTIME_DIR");
++	int n;
++	if (runtime && *runtime) {
++		n = snprintf(ctl_sock_path, sizeof(ctl_sock_path),
++			"%s/omarchy-labwc-ctl.sock", runtime);
++	} else {
++		n = snprintf(ctl_sock_path, sizeof(ctl_sock_path),
++			"/run/user/%u/omarchy-labwc-ctl.sock", (unsigned)getuid());
++	}
++	if (n <= 0 || (size_t)n >= sizeof(ctl_sock_path)) {
++		wlr_log(WLR_ERROR, "omarchy_layout: control socket path too long");
++		return;
++	}
++
++	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
++	if (fd < 0) {
++		wlr_log_errno(WLR_ERROR, "omarchy_layout: socket() failed");
++		return;
++	}
++
++	struct sockaddr_un addr;
++	memset(&addr, 0, sizeof(addr));
++	addr.sun_family = AF_UNIX;
++	if (strlen(ctl_sock_path) >= sizeof(addr.sun_path)) {
++		close(fd);
++		return;
++	}
++	strcpy(addr.sun_path, ctl_sock_path);
++	(void)unlink(ctl_sock_path);
++
++	if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
++		wlr_log_errno(WLR_ERROR, "omarchy_layout: bind(%s) failed", ctl_sock_path);
++		close(fd);
++		return;
++	}
++	(void)chmod(ctl_sock_path, 0600);
++
++	if (listen(fd, 16) != 0) {
++		wlr_log_errno(WLR_ERROR, "omarchy_layout: listen() failed");
++		close(fd);
++		(void)unlink(ctl_sock_path);
++		return;
++	}
++
++	ctl_listen_fd = fd;
++	ctl_listen_source = wl_event_loop_add_fd(server.wl_event_loop, fd,
++		WL_EVENT_READABLE, handle_ctl_accept, NULL);
++	if (!ctl_listen_source) {
++		close(fd);
++		ctl_listen_fd = -1;
++		(void)unlink(ctl_sock_path);
++		return;
++	}
++
++	ctl_started = true;
++	wlr_log(WLR_INFO, "omarchy_layout: listening on %s", ctl_sock_path);
++}
++
++void
++omarchy_layout_finish(void)
++{
++	if (notify_debounce_timer) {
++		wl_event_source_remove(notify_debounce_timer);
++		notify_debounce_timer = NULL;
++	}
++	if (ctl_started) {
++		struct ctl_client *c, *tmp;
++		wl_list_for_each_safe(c, tmp, &ctl_clients, link) {
++			ctl_client_destroy(c);
++		}
++		if (ctl_listen_source) {
++			wl_event_source_remove(ctl_listen_source);
++			ctl_listen_source = NULL;
++		}
++		if (ctl_listen_fd >= 0) {
++			close(ctl_listen_fd);
++			ctl_listen_fd = -1;
++		}
++		if (ctl_sock_path[0]) {
++			(void)unlink(ctl_sock_path);
++			ctl_sock_path[0] = '\0';
++		}
++		ctl_started = false;
++	}
++}
+diff --git a/src/overview.c b/src/overview.c
+index 9839e9d..38214a2 100644
+--- a/src/overview.c
++++ b/src/overview.c
+@@ -29,6 +29,7 @@
+ #include "input/osk.h"
+ #include "layers.h"
+ #include "node.h"
++#include "omarchy_layout.h"
+ #include "output.h"
+ #include "overview-math.h"
+ #include "scaled-buffer/scaled-font-buffer.h"
+@@ -330,6 +331,9 @@ clamp(double value, double low, double high)
+ static double
+ approach(double value, double target, double dt, double rate)
+ {
++	if (!omarchy_animations_enabled()) {
++		return target;
++	}
+ 	double next = value + (target - value) * (1 - exp(-dt * rate));
+ 	return fabs(target - next) < 0.002 * fmax(1, fabs(target)) ? target : next;
+ }
+@@ -1455,6 +1459,7 @@ destroy(void)
+ 	memset(&ov, 0, sizeof(ov));
+ 	wlr_output_schedule_frame(output->wlr_output);
+ 	cursor_update_focus();
++	omarchy_layout_on_overview_closed();
+ }
+ 
+ static void
+diff --git a/src/seat.c b/src/seat.c
+index b703a78..cc8b0ba 100644
+--- a/src/seat.c
++++ b/src/seat.c
+@@ -28,6 +28,7 @@
+ #include "input/keyboard.h"
+ #include "input/key-state.h"
+ #include "labwc.h"
++#include "omarchy_layout.h"
+ #include "overview.h"
+ #include "output.h"
+ #include "session-lock.h"
+@@ -668,6 +669,7 @@ handle_focus_change(struct wl_listener *listener, void *data)
+ 			tablet_pad_enter_surface(seat, surface);
+ 		}
+ 		server.active_view = view;
++		omarchy_layout_on_view_focus(view);
+ 		overview_keyboard_front(view);
+ 	}
+ }
+diff --git a/src/server.c b/src/server.c
+index cf2c4f2..fd7d760 100644
+--- a/src/server.c
++++ b/src/server.c
+@@ -67,6 +67,7 @@
+ #include "layers.h"
+ #include "magnifier.h"
+ #include "menu/menu.h"
++#include "omarchy_layout.h"
+ #include "output.h"
+ #include "overview.h"
+ #include "output-virtual.h"
+@@ -103,6 +104,7 @@ reload_config_and_theme(void)
+ 	rcxml_finish();
+ 	nag_reset();
+ 	rcxml_read(rc.config_file);
++	omarchy_layout_pre_theme_init();
+ 	theme_finish(rc.theme);
+ 	theme_init(rc.theme, rc.theme_name);
+ 
+@@ -941,6 +943,7 @@ server_finish(void)
+ 	wl_list_remove(&server.renderer_lost.link);
+ 	wlr_renderer_destroy(server.renderer);
+ 
++	omarchy_layout_finish();
+ 	workspaces_destroy();
+ 	wlr_scene_node_destroy(&server.scene->tree.node);
+ 
+diff --git a/src/view-impl-common.c b/src/view-impl-common.c
+index cda29bf..72e4156 100644
+--- a/src/view-impl-common.c
++++ b/src/view-impl-common.c
+@@ -3,6 +3,7 @@
+ #include "view-impl-common.h"
+ #include "foreign-toplevel/foreign.h"
+ #include "labwc.h"
++#include "omarchy_layout.h"
+ #include "overview.h"
+ #include "view.h"
+ #include "window-rules.h"
+@@ -39,6 +40,8 @@ view_impl_map(struct view *view)
+ 		}
+ 	}
+ 
++	omarchy_layout_on_view_map(view);
++
+ 	wlr_log(WLR_DEBUG, "[map] identifier=%s, title=%s",
+ 		view->app_id, view->title);
+ }
+@@ -69,6 +72,7 @@ view_impl_unmap(struct view *view)
+ 		foreign_toplevel_destroy(view->foreign_toplevel);
+ 		view->foreign_toplevel = NULL;
+ 	}
++	omarchy_layout_on_view_unmap(view);
+ }
+ 
+ static bool
+diff --git a/src/view.c b/src/view.c
+index 787578c..b8c078f 100644
+--- a/src/view.c
++++ b/src/view.c
+@@ -23,6 +23,7 @@
+ #include "labwc.h"
+ #include "layers.h"
+ #include "menu/menu.h"
++#include "omarchy_layout.h"
+ #include "output.h"
+ #include "overview.h"
+ #include "placement.h"
+@@ -837,6 +838,7 @@ view_minimize(struct view *view, bool minimized)
+ 	if (!minimized && view == server.active_view) {
+ 		overview_keyboard_front(view);
+ 	}
++	omarchy_layout_on_view_minimize(view);
+ }
+ 
+ bool
+@@ -1783,9 +1785,11 @@ view_move_to_workspace(struct view *view, struct workspace *workspace)
+ 	assert(view);
+ 	assert(workspace);
+ 	if (view->workspace != workspace) {
++		struct workspace *old_ws = view->workspace;
+ 		view->workspace = workspace;
+ 		wlr_scene_node_reparent(&view->scene_tree->node,
+ 			workspace->view_trees[view->layer]);
++		omarchy_layout_on_view_workspace_change(view, old_ws, workspace);
+ 	}
+ }
+ 
+@@ -1929,6 +1933,7 @@ view_set_fullscreen(struct view *view, bool fullscreen)
+ 	 * isn't called. Update cursor focus explicitly for that case.
+ 	 */
+ 	cursor_update_focus();
++	omarchy_layout_on_view_fullscreen(view);
+ }
+ 
+ void
+diff --git a/src/workspaces.c b/src/workspaces.c
+index f58709f..3bcc1db 100644
+--- a/src/workspaces.c
++++ b/src/workspaces.c
+@@ -20,6 +20,7 @@
+ #include "config/rcxml.h"
+ #include "input/keyboard.h"
+ #include "labwc.h"
++#include "omarchy_layout.h"
+ #include "output.h"
+ #include "show-desktop.h"
+ #include "theme.h"
+@@ -247,6 +248,7 @@ add_workspace(const char *name)
+ 	wlr_ext_workspace_handle_v1_set_group(
+ 		workspace->ext_workspace, server.workspaces.ext_group);
+ 	wlr_ext_workspace_handle_v1_set_name(workspace->ext_workspace, name);
++	omarchy_layout_on_workspace_init(workspace);
+ }
+ 
+ static struct workspace *
+@@ -498,6 +500,7 @@ workspaces_switch_to(struct workspace *target, bool update_focus)
+ 	wlr_ext_workspace_handle_v1_set_active(target->ext_workspace, true);
+ 
+ 	show_desktop_reset();
++	omarchy_layout_on_workspace_switch(target);
+ }
+ 
+ void
+@@ -546,6 +549,7 @@ workspaces_find(struct workspace *anchor, const char *name, bool wrap)
+ static void
+ destroy_workspace(struct workspace *workspace)
+ {
++	omarchy_layout_on_workspace_destroy(workspace);
+ 	wlr_scene_node_destroy(&workspace->tree->node);
+ 	zfree(workspace->name);
+ 	wl_list_remove(&workspace->link);
+diff --git a/src/xdg.c b/src/xdg.c
+index 7f9d6c5..e8f1a63 100644
+--- a/src/xdg.c
++++ b/src/xdg.c
+@@ -18,6 +18,7 @@
+ #include "decorations.h"
+ #include "foreign-toplevel/foreign.h"
+ #include "labwc.h"
++#include "omarchy_layout.h"
+ #include "menu/menu.h"
+ #include "node.h"
+ #include "output.h"
+@@ -380,6 +381,9 @@ handle_commit(struct wl_listener *listener, void *data)
+ 			toplevel->scheduled.height = view->current.height;
+ 		}
+ 	}
++	if (view->mapped) {
++		omarchy_layout_on_view_commit(view);
++	}
+ }
+ 
+ static int
+@@ -879,7 +883,7 @@ handle_map(struct wl_listener *listener, void *data)
+ 
+ 	if (!view->been_mapped) {
+ 		if (view_wants_decorations(view)) {
+-			view_set_ssd_mode(view, LAB_SSD_MODE_FULL);
++			view_set_ssd_mode(view, omarchy_default_ssd_mode());
+ 		} else {
+ 			view_set_ssd_mode(view, LAB_SSD_MODE_NONE);
+ 		}
+@@ -1130,6 +1134,7 @@ handle_new_xdg_toplevel(struct wl_listener *listener, void *data)
+ 
+ 	wl_list_insert(&server.views, &view->link);
+ 	view->creation_id = server.next_view_creation_id++;
++	view->omarchy_order = view->creation_id;
+ }
+ 
+ static void
