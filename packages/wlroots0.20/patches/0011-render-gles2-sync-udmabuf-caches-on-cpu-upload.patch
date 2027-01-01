@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alistair <alistair.reay@gmail.com>
+Date: Thu, 31 Dec 2026 21:18:00 +0000
+Subject: [PATCH] render/gles2: sync udmabuf DMA-BUF caches around CPU writes
+
+Patch 0002 imports shared-memory client buffers into the GLES2 renderer
+through /dev/udmabuf and keeps the resulting EGLImage cached on the
+wlr_buffer across frames. When the client reuses the buffer, the CPU
+writes new pixels directly into the backing memfd pages without another
+DMA-BUF import.
+
+On non-coherent DMA GPUs such as the PowerVR SGX543MP4 on Apple A5X,
+CPU cache lines from the client's draw can remain dirty in L1 or L2
+while the GPU samples stale RAM contents, leaving torn or outdated
+tiles on screen.
+
+Issue DMA_BUF_IOCTL_SYNC with DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE
+in wait_for_udmabuf_readers() before unlocking the buffer for CPU
+reuse, and issue DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE in
+gles2_buffer_get_or_create_from_shm() before sampling an already
+imported udmabuf. Retry on EINTR.
+
+Assisted-by: LLM
+---
+ render/gles2/renderer.c | 9 +++++++++
+ render/gles2/texture.c  | 9 +++++++++
+ 2 files changed, 18 insertions(+)
+
+diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
+index 334b722..946df48 100644
+--- a/render/gles2/renderer.c
++++ b/render/gles2/renderer.c
+@@ -1,6 +1,8 @@
+ #include <assert.h>
+ #include <drm_fourcc.h>
++#include <errno.h>
+ #include <fcntl.h>
++#include <linux/dma-buf.h>
+ #include <linux/udmabuf.h>
+ #include <sys/ioctl.h>
+ #include <GLES2/gl2.h>
+@@ -268,6 +270,13 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create_from_shm(
+ 		.fd[0] = buffer ? buffer->udmabuf_fd : -1,
+ 	};
+ 	if (buffer) {
++		struct dma_buf_sync sync = {
++			.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE,
++		};
++		while (ioctl(buffer->udmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) < 0 &&
++				errno == EINTR) {
++			// retry
++		}
+ 		return buffer;
+ 	}
+ 
+diff --git a/render/gles2/texture.c b/render/gles2/texture.c
+index 6ea89c2..4493cab 100644
+--- a/render/gles2/texture.c
++++ b/render/gles2/texture.c
+@@ -1,6 +1,8 @@
+ #include <assert.h>
+ #include <errno.h>
++#include <linux/dma-buf.h>
+ #include <poll.h>
++#include <sys/ioctl.h>
+ #include <drm_fourcc.h>
+ #include <GLES2/gl2.h>
+ #include <GLES2/gl2ext.h>
+@@ -119,6 +121,13 @@ static void wait_for_udmabuf_readers(struct wlr_gles2_buffer *buffer) {
+ 	while (poll(&pfd, 1, 100) < 0 && errno == EINTR) {
+ 		// retry
+ 	}
++	struct dma_buf_sync sync = {
++		.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE,
++	};
++	while (ioctl(buffer->udmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) < 0 &&
++			errno == EINTR) {
++		// retry
++	}
+ }
+ 
+ void gles2_texture_destroy(struct wlr_gles2_texture *texture) {
+-- 
+2.56.1

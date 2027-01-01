@@ -12,6 +12,12 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### wlroots0.20 1:0.20.3-2
+
+- Shared-memory client windows no longer show stale or torn tiles on GPUs with
+  non-coherent DMA when sampled in place through `/dev/udmabuf`. The GLES2
+  renderer now issues `DMA_BUF_IOCTL_SYNC` around CPU writes.
+
 ### labwc 1:0.20.2-35
 
 - Apps matched by a maximize-on-first-map window rule receive their maximized
