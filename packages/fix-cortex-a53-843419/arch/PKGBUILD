@@ -10,7 +10,7 @@
 # (pkgver, raised when it changes). A 32-bit system does not have the erratum.
 
 pkgname=fix-cortex-a53-843419
-pkgver=1
+pkgver=2
 pkgrel=1
 pkgdesc='Repairs installed programs for Arm Cortex-A53 erratum 843419'
 arch=('aarch64')
@@ -20,7 +20,7 @@ depends=('glibc')
 install=fix-cortex-a53-843419.install
 options=('!debug')
 source=('fix-cortex-a53-843419.c' 'test.S' 'fix-cortex-a53-843419.hook')
-sha256sums=('73eeb42a8e06d91354b9b2d56e33f082d754224cf77609b73cf918fcf1c1a961'
+sha256sums=('8b45d839f416d4c54b5b57fa4aa4ab2fd435fac5a83b85e744d6a0fede56c7f1'
             '9db7cd4ea9939c0a412b07163774c97df805d49a32de0410be59ff298475f51e'
             '93ccf0fd02c55273ae8a1b2dff5a75835901188ec150d1826f41e10f7b5060c4')
 
@@ -30,7 +30,8 @@ build() {
 
 check() {
   local name flags
-  # With and without notes, whose program header the second repair takes.
+  # With and without notes: padding in the executable segment keeps PT_NOTE
+  # (and its runtime build ID) intact; no-notes exercises the swap path.
   for name in notes no-notes; do
     flags=()
     [[ ${name} == notes ]] || flags=(-static -nostartfiles -Wl,--build-id=none -Wl,-e,start)
@@ -38,6 +39,7 @@ check() {
     [[ $(./"${pkgname}" --check "test-${name}") == "4 test-${name}" ]]
     ./"${pkgname}" "test-${name}"
     ./"${pkgname}" --check "test-${name}"
+    [[ ${name} != notes ]] || readelf -lW "test-${name}" | grep -q '^ *NOTE '
     ./"test-${name}" && return 1 || [[ $? == 42 ]]
   done
 }
