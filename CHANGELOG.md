@@ -12,6 +12,14 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 1:0.20.2-36
+
+- Smooth single-pass 60 Hz screen rotation animation with CMA buffer reclaim
+  (`rotationAnimation`, `rotationAnimationSettleMs`, `rotationAnimationDuration`).
+- Coalesced idle buffer release timer updates, deferred hidden Xcursor loading
+  while the boot cover is up, configurable `maxRenderTime` and
+  `scanoutSpareBuffers`, and clean output rescheduling on unlock in `latch.c`.
+
 ### labwc 1:0.20.2-35
 
 - Apps matched by a maximize-on-first-map window rule receive their maximized

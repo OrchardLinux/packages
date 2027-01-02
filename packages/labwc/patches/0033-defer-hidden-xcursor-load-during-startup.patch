@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alistair <alistair.reay@gmail.com>
+Date: Fri, 1 Jan 2027 18:45:00 +0000
+Subject: [PATCH] output: defer hidden Xcursor load while startup cover is active
+
+Skip eager wlr_xcursor_manager_load() during output configuration when
+hide_cursor_until_pointer_input is set, the cursor is hidden, and the
+startup cover is active; wlroots loads the cursor on demand if a pointer
+appears.
+
+Assisted-by: LLM
+---
+diff --git a/src/output.c b/src/output.c
+index 5de95a0..ab174b1 100644
+--- a/src/output.c
++++ b/src/output.c
+@@ -1717,6 +1717,12 @@ handle_output_manager_apply(struct wl_listener *listener, void *data)
+ 	wlr_output_configuration_v1_destroy(config);
+ 	struct output *output;
+ 	wl_list_for_each(output, &server.outputs, link) {
++		/* A covered tablet starts with no pointer image. wlroots loads
++		 * the output scale on demand when a named cursor is shown. */
++		if (rc.hide_cursor_until_pointer_input && !server.seat.cursor_visible
++				&& startup_covering(output)) {
++			continue;
++		}
+ 		wlr_xcursor_manager_load(server.seat.xcursor_manager,
+ 			output->wlr_output->scale);
+ 	}
