@@ -1,0 +1,298 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alistair <alistair.reay@gmail.com>
+Date: Fri, 1 Jan 2027 18:45:00 +0000
+Subject: [PATCH] render/gles2: release udmabuf SHM buffers asynchronously and sync cache
+
+Replace blocking synchronous waits in wait_for_udmabuf_readers() with a
+non-blocking fast-path poll(0) backed by an asynchronous wl_event_loop
+WL_EVENT_WRITABLE watcher (plus 100 ms safety timer and display_destroy
+teardown drain), eliminating main-thread stalls when GPU readers lag.
+Also issues DMA_BUF_IOCTL_SYNC around CPU writes for non-coherent DMA GPUs.
+
+Assisted-by: LLM
+---
+diff --git a/include/render/gles2.h b/include/render/gles2.h
+index 7319e5a..1bfcfaa 100644
+--- a/include/render/gles2.h
++++ b/include/render/gles2.h
+@@ -94,6 +94,9 @@ struct wlr_gles2_renderer {
+ 	// copied into textures; see gles2_buffer_get_or_create_from_shm()
+ 	int udmabuf_dev; // -2: not opened yet, -1: unavailable
+ 	bool shm_dmabuf_failed; // an import failed: copy from then on
++	struct wl_event_loop *event_loop;
++	struct wl_listener display_destroy;
++	struct wl_list pending_udmabuf_releases; // wlr_gles2_udmabuf_release.link
+ };
+ 
+ struct wlr_gles2_render_timer {
+@@ -180,6 +183,9 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create(struct wlr_gles2_renderer *r
+ struct wlr_gles2_buffer *gles2_buffer_get_or_create_from_shm(
+ 	struct wlr_gles2_renderer *renderer, struct wlr_buffer *wlr_buffer,
+ 	const struct wlr_shm_attributes *shm, struct wlr_dmabuf_attributes *dmabuf);
++void gles2_renderer_attach_display(struct wlr_renderer *wlr_renderer,
++	struct wl_display *wl_display);
++void gles2_drain_udmabuf_releases(struct wlr_gles2_renderer *renderer);
+ 
+ struct wlr_texture *gles2_texture_from_buffer(struct wlr_renderer *wlr_renderer,
+ 	struct wlr_buffer *buffer);
+diff --git a/render/gles2/renderer.c b/render/gles2/renderer.c
+index 334b722..457881e 100644
+--- a/render/gles2/renderer.c
++++ b/render/gles2/renderer.c
+@@ -1,6 +1,8 @@
+ #include <assert.h>
+ #include <drm_fourcc.h>
++#include <errno.h>
+ #include <fcntl.h>
++#include <linux/dma-buf.h>
+ #include <linux/udmabuf.h>
+ #include <sys/ioctl.h>
+ #include <GLES2/gl2.h>
+@@ -268,6 +270,13 @@ struct wlr_gles2_buffer *gles2_buffer_get_or_create_from_shm(
+ 		.fd[0] = buffer ? buffer->udmabuf_fd : -1,
+ 	};
+ 	if (buffer) {
++		struct dma_buf_sync sync = {
++			.flags = DMA_BUF_SYNC_END | DMA_BUF_SYNC_WRITE,
++		};
++		while (ioctl(buffer->udmabuf_fd, DMA_BUF_IOCTL_SYNC, &sync) < 0 &&
++				errno == EINTR) {
++			// retry
++		}
+ 		return buffer;
+ 	}
+ 
+@@ -354,9 +363,38 @@ struct wlr_egl *wlr_gles2_renderer_get_egl(struct wlr_renderer *wlr_renderer) {
+ 	return renderer->egl;
+ }
+ 
++static void handle_display_destroy(struct wl_listener *listener, void *data) {
++	(void)data;
++	struct wlr_gles2_renderer *renderer =
++		wl_container_of(listener, renderer, display_destroy);
++	wl_list_remove(&renderer->display_destroy.link);
++	wl_list_init(&renderer->display_destroy.link);
++	renderer->event_loop = NULL;
++	gles2_drain_udmabuf_releases(renderer);
++}
++
++void gles2_renderer_attach_display(struct wlr_renderer *wlr_renderer,
++		struct wl_display *wl_display) {
++	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
++	if (!wl_list_empty(&renderer->display_destroy.link)) {
++		wl_list_remove(&renderer->display_destroy.link);
++		wl_list_init(&renderer->display_destroy.link);
++	}
++	renderer->event_loop = wl_display_get_event_loop(wl_display);
++	renderer->display_destroy.notify = handle_display_destroy;
++	wl_display_add_destroy_listener(wl_display, &renderer->display_destroy);
++}
++
+ static void gles2_destroy(struct wlr_renderer *wlr_renderer) {
+ 	struct wlr_gles2_renderer *renderer = gles2_get_renderer(wlr_renderer);
+ 
++	if (!wl_list_empty(&renderer->display_destroy.link)) {
++		wl_list_remove(&renderer->display_destroy.link);
++		wl_list_init(&renderer->display_destroy.link);
++	}
++	renderer->event_loop = NULL;
++	gles2_drain_udmabuf_releases(renderer);
++
+ 	wlr_egl_make_current(renderer->egl, NULL);
+ 
+ 	struct wlr_gles2_texture *tex, *tex_tmp;
+@@ -688,6 +726,8 @@ struct wlr_renderer *wlr_gles2_renderer_create(struct wlr_egl *egl) {
+ 
+ 	wl_list_init(&renderer->buffers);
+ 	wl_list_init(&renderer->textures);
++	wl_list_init(&renderer->pending_udmabuf_releases);
++	wl_list_init(&renderer->display_destroy.link);
+ 
+ 	renderer->egl = egl;
+ 	renderer->exts_str = exts_str;
+diff --git a/render/gles2/texture.c b/render/gles2/texture.c
+index 19e1990..9ed0ddd 100644
+--- a/render/gles2/texture.c
++++ b/render/gles2/texture.c
+@@ -1,6 +1,10 @@
+ #include <assert.h>
+ #include <errno.h>
++#include <fcntl.h>
++#include <linux/dma-buf.h>
+ #include <poll.h>
++#include <sys/ioctl.h>
++#include <unistd.h>
+ #include <drm_fourcc.h>
+ #include <GLES2/gl2.h>
+ #include <GLES2/gl2ext.h>
+@@ -107,27 +111,137 @@ static bool gles2_texture_update_from_buffer(struct wlr_texture *wlr_texture,
+ 	return true;
+ }
+ 
++struct wlr_gles2_udmabuf_release {
++	struct wl_list link; // wlr_gles2_renderer.pending_udmabuf_releases
++	struct wlr_buffer *buffer;
++	int udmabuf_fd;
++	struct wl_event_source *fd_source;
++	struct wl_event_source *timer_source;
++};
++
++static void sync_udmabuf_for_cpu(int fd) {
++	struct dma_buf_sync sync = {
++		.flags = DMA_BUF_SYNC_START | DMA_BUF_SYNC_WRITE,
++	};
++	while (ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync) < 0 && errno == EINTR) {
++		// retry
++	}
++}
++
++static void wait_udmabuf_sync(int fd) {
++	struct pollfd pfd = { .fd = fd, .events = POLLOUT };
++	while (poll(&pfd, 1, 100) < 0 && errno == EINTR) {
++		// retry
++	}
++}
++
++static void finish_udmabuf_release(struct wlr_gles2_udmabuf_release *rel,
++		bool wait_if_busy) {
++	wl_list_remove(&rel->link);
++	if (rel->fd_source != NULL) {
++		wl_event_source_remove(rel->fd_source);
++	}
++	if (rel->timer_source != NULL) {
++		wl_event_source_remove(rel->timer_source);
++	}
++	if (wait_if_busy) {
++		wait_udmabuf_sync(rel->udmabuf_fd);
++	}
++	sync_udmabuf_for_cpu(rel->udmabuf_fd);
++	close(rel->udmabuf_fd);
++	struct wlr_buffer *wlr_buffer = rel->buffer;
++	free(rel);
++	wlr_buffer_unlock(wlr_buffer);
++}
++
++static int handle_udmabuf_release_fd(int fd, uint32_t mask, void *data) {
++	(void)fd;
++	(void)mask;
++	struct wlr_gles2_udmabuf_release *rel = data;
++	finish_udmabuf_release(rel, false);
++	return 0;
++}
++
++static int handle_udmabuf_release_timer(void *data) {
++	struct wlr_gles2_udmabuf_release *rel = data;
++	finish_udmabuf_release(rel, false);
++	return 0;
++}
++
++void gles2_drain_udmabuf_releases(struct wlr_gles2_renderer *renderer) {
++	struct wlr_gles2_udmabuf_release *rel, *tmp;
++	wl_list_for_each_safe(rel, tmp, &renderer->pending_udmabuf_releases, link) {
++		finish_udmabuf_release(rel, true);
++	}
++}
++
+ /**
+  * A client paints into its shared memory with the CPU as soon as the buffer is
+- * released, and nothing makes that wait for the GPU. Before the texture lets
+- * go of a buffer sampled in place, wait for the rendering that may still read
+- * its pages: a DMA-BUF polls writable once every fence on it has signalled.
+- * The bound keeps a GPU that stopped from stopping the compositor too.
++ * released, and nothing makes that wait for the GPU. Before releasing a buffer
++ * sampled in place via udmabuf, ensure all GPU readers have finished and sync
++ * for CPU access without stalling the compositor main thread:
++ *  - Fast path (poll timeout 0): already writable -> sync and unlock now.
++ *  - Async busy path: keep buffer locked, watch dup(udmabuf_fd) for POLLOUT on
++ *    the Wayland event loop with a 100 ms bounded safety timer, return at once.
+  */
+-static void wait_for_udmabuf_readers(struct wlr_gles2_buffer *buffer) {
++static void release_udmabuf_buffer(struct wlr_gles2_renderer *renderer,
++		struct wlr_gles2_buffer *buffer) {
++	struct wlr_buffer *wlr_buffer = buffer->buffer;
+ 	struct pollfd pfd = { .fd = buffer->udmabuf_fd, .events = POLLOUT };
+-	while (poll(&pfd, 1, 100) < 0 && errno == EINTR) {
+-		// retry
++	int ret;
++	do {
++		ret = poll(&pfd, 1, 0);
++	} while (ret < 0 && errno == EINTR);
++
++	if (ret > 0) {
++		sync_udmabuf_for_cpu(buffer->udmabuf_fd);
++		wlr_buffer_unlock(wlr_buffer);
++		return;
++	}
++
++	if (ret == 0 && renderer->event_loop != NULL) {
++		int dup_fd = fcntl(buffer->udmabuf_fd, F_DUPFD_CLOEXEC, 0);
++		if (dup_fd >= 0) {
++			struct wlr_gles2_udmabuf_release *rel = calloc(1, sizeof(*rel));
++			if (rel != NULL) {
++				rel->buffer = wlr_buffer;
++				rel->udmabuf_fd = dup_fd;
++				rel->fd_source = wl_event_loop_add_fd(renderer->event_loop,
++					dup_fd, WL_EVENT_WRITABLE, handle_udmabuf_release_fd, rel);
++				rel->timer_source = wl_event_loop_add_timer(renderer->event_loop,
++					handle_udmabuf_release_timer, rel);
++				if (rel->fd_source != NULL && rel->timer_source != NULL &&
++						wl_event_source_timer_update(rel->timer_source, 100) == 0) {
++					wl_list_insert(&renderer->pending_udmabuf_releases, &rel->link);
++					return;
++				}
++				if (rel->fd_source != NULL) {
++					wl_event_source_remove(rel->fd_source);
++				}
++				if (rel->timer_source != NULL) {
++					wl_event_source_remove(rel->timer_source);
++				}
++				free(rel);
++			}
++			close(dup_fd);
++		}
++	}
++
++	if (ret == 0) {
++		wait_udmabuf_sync(buffer->udmabuf_fd);
+ 	}
++	sync_udmabuf_for_cpu(buffer->udmabuf_fd);
++	wlr_buffer_unlock(wlr_buffer);
+ }
+ 
+ void gles2_texture_destroy(struct wlr_gles2_texture *texture) {
+ 	wl_list_remove(&texture->link);
+ 	if (texture->buffer != NULL) {
+ 		if (texture->buffer->has_udmabuf) {
+-			wait_for_udmabuf_readers(texture->buffer);
++			release_udmabuf_buffer(texture->renderer, texture->buffer);
++		} else {
++			wlr_buffer_unlock(texture->buffer->buffer);
+ 		}
+-		wlr_buffer_unlock(texture->buffer->buffer);
+ 	} else {
+ 		struct wlr_egl_context prev_ctx;
+ 		wlr_egl_make_current(texture->renderer->egl, &prev_ctx);
+diff --git a/render/wlr_renderer.c b/render/wlr_renderer.c
+index e65314c..c806142 100644
+--- a/render/wlr_renderer.c
++++ b/render/wlr_renderer.c
+@@ -19,6 +19,7 @@
+ #if WLR_HAS_GLES2_RENDERER
+ #include <wlr/render/egl.h>
+ #include <wlr/render/gles2.h>
++#include "render/gles2.h"
+ #endif
+ 
+ #if WLR_HAS_VULKAN_RENDERER
+@@ -75,6 +76,11 @@ const struct wlr_drm_format_set *wlr_renderer_get_render_formats(
+ 
+ bool wlr_renderer_init_wl_shm(struct wlr_renderer *r,
+ 		struct wl_display *wl_display) {
++#if WLR_HAS_GLES2_RENDERER
++	if (wlr_renderer_is_gles2(r)) {
++		gles2_renderer_attach_display(r, wl_display);
++	}
++#endif
+ 	return wlr_shm_create_with_renderer(wl_display, 2, r) != NULL;
+ }
+ 
