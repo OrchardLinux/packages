@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Compile the bottom swipe's way into the overview against stubs (0013, 0014).
+"""Compile the bottom swipe's way into the overview against stubs (0013, 0014, 0031).
 
-Run by check(): test-bottom-swipe-overview.py SOURCE. The overview follows
-the finger, fast or slow, and holds open; going on, the cards shrink on (0 to
-1 between EDGE_RECEDE and EDGE_GONE), and letting go past EDGE_FAR is the home
-screen. Only letting go can be a flick.
+Run by check(): test-bottom-swipe-overview.py SOURCE. Once claimed, a
+bottom-edge swipe never cancels back to the app on release: lifting without
+pausing goes to the home screen, while pausing or holding opens the overview.
 """
 from pathlib import Path
 import re
@@ -15,7 +14,7 @@ import tempfile
 source = Path(sys.argv[1])
 touch = (source / 'src/input/touch.c').read_text()
 defines = '\n'.join(re.findall(r'^#define EDGE_\w+ .*$', touch, re.M))
-assert 'EDGE_RECEDE' in defines and 'EDGE_FAR' in defines, 'EDGE_ defines'
+assert 'EDGE_RECEDE' in defines and 'EDGE_FAR' in defines and 'EDGE_HOLD_REST_MS' in defines, 'EDGE_ defines'
 def function(name):
     """The source of one of touch.c's static functions."""
     match = re.search(r'static \w+\n' + name + r'\([^)]*\)\n\{', touch)
@@ -29,9 +28,9 @@ def function(name):
     return touch[match.start():end]
 
 
-fixture = '#include <assert.h>\n#include <math.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include "overview-math.h"\n' + defines + r'''
-static struct { double height; struct overview_velocity speed; } edge;
-''' + function('edge_end_target') + '\n' + function('edge_flicked') + '\n' + function('edge_overview_travel') + '\n' + function('edge_far_progress') + r'''
+fixture = '#include <assert.h>\n#include <math.h>\n#include <stdbool.h>\n#include <stddef.h>\n#include <stdint.h>\n#include "overview-math.h"\n' + defines + r'''
+static struct { double height; uint32_t start_time; struct overview_velocity speed; } edge;
+''' + function('edge_flicked') + '\n' + function('edge_held') + '\n' + function('edge_end_target') + '\n' + function('edge_overview_travel') + '\n' + function('edge_far_progress') + r'''
 int main(void) {
     edge.height = 1000;
 #define NEAR(a, b) (fabs((a) - (b)) < 1e-6)
@@ -45,26 +44,44 @@ int main(void) {
     assert(edge_far_progress(recede - 10) == 0);
     assert(NEAR(edge_far_progress((recede + gone) / 2), 0.5));
     assert(edge_far_progress(gone + 10) == 1);
-    /* Where it ends decides: once the cards shrink on (EDGE_FAR) the home
-     * screen, a flick from EDGE_FAR_FAST; below, the overview; a fast drag
-     * that hardly went is nothing. */
-    assert(edge_end_target(recede + 1, false) == 2 && edge_end_target(1000 * EDGE_FAR_FAST, true) == 2);
-    assert(edge_end_target(recede - 1, false) == 1 && edge_end_target(250, true) == 1);
-    assert(edge_end_target(100, true) == 1);
-    assert(edge_end_target(60, true) == 0);
-    assert(edge_end_target(30, false) == 1);   /* slow: the overview settles it */
+    /* Far drag or flick past EDGE_FAR_FAST goes home even if held. */
+    assert(edge_end_target(recede + 1, false, true) == 2);
+    assert(edge_end_target(1000 * EDGE_FAR_FAST, true, false) == 2);
+    /* Once claimed, short releases without holding go home instead of canceling. */
+    assert(edge_end_target(60, true, false) == 2);
+    assert(edge_end_target(30, false, false) == 2);
+    assert(edge_end_target(recede - 1, false, false) == 2);
+    /* Swiping up and pausing opens the overview. */
+    assert(edge_end_target(recede - 1, false, true) == 1);
+    assert(edge_end_target(100, false, true) == 1);
     /* A flick is the finger still going fast as it lifts, not how it went
      * while it was down. */
+    edge.start_time = 1000;
     overview_velocity_reset(&edge.speed);
     for (int i = 0; i <= 10; i++) {
         overview_velocity_add(&edge.speed, i * 20, 1000 + i * 10);  /* 2000 px/s */
     }
     assert(edge_flicked(1100));
+    assert(!edge_held(1100));
     assert(edge_flicked(1180) && !edge_flicked(1181));  /* rested 80 ms: no */
-    for (int i = 1; i <= 6; i++) {
-        overview_velocity_add(&edge.speed, 200 + i * 2, 1100 + i * 10);  /* 200 px/s */
+    /* Resting motionless for EDGE_HOLD_REST_MS (140 ms) counts as a hold. */
+    assert(!edge_held(1239));
+    assert(edge_held(1240));
+    /* Slowing below EDGE_HOLD_SPEED counts as a hold once swipe lasts >= EDGE_HOLD_DURATION_MS. */
+    edge.start_time = 2000;
+    overview_velocity_reset(&edge.speed);
+    for (int i = 0; i <= 10; i++) {
+        overview_velocity_add(&edge.speed, i * 10, 2000 + i * 10);  /* 1000 px/s */
     }
-    assert(!edge_flicked(1160));                   /* fast, then slowed down */
+    for (int i = 1; i <= 6; i++) {
+        overview_velocity_add(&edge.speed, 100 + i * 0.5, 2100 + i * 10);  /* 50 px/s */
+    }
+    assert(!edge_flicked(2160));
+    assert(!edge_held(2160));  /* 160 ms < 180 ms */
+    for (int i = 7; i <= 9; i++) {
+        overview_velocity_add(&edge.speed, 100 + i * 0.5, 2100 + i * 10);  /* 50 px/s */
+    }
+    assert(edge_held(2190));   /* 190 ms >= 180 ms and 50 px/s < 120 px/s */
     return 0;
 }
 '''
@@ -77,4 +94,5 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([str(binary)], check=True)
 config = (source / 'src/config/rcxml.c').read_text()
 assert '"bottomSwipeOverview"' in config and '"bottomSwipeFarCommand"' not in config
+assert 'edge.start_time = point->swipe.time;' in touch
 print('bottom swipe overview: ok')

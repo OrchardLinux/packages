@@ -1,0 +1,109 @@
+diff --git a/src/input/touch.c b/src/input/touch.c
+index 53ca63a..14d2b5d 100644
+--- a/src/input/touch.c
++++ b/src/input/touch.c
+@@ -78,6 +78,7 @@ static struct {
+ static struct {
+ 	bool active;
+ 	int32_t touch_id;
++	uint32_t start_time;
+ 	double start_y;   /* where the finger began, in layout coordinates */
+ 	double height;    /* the output's */
+ 	double travel;    /* how far up it is now */
+@@ -107,19 +108,11 @@ static struct {
+  */
+ #define EDGE_FLICK 600.0
+ #define EDGE_REST_MS 80
++#define EDGE_HOLD_REST_MS 140
++#define EDGE_HOLD_DURATION_MS 180
++#define EDGE_HOLD_SPEED 120.0
+ 
+-/* Where a drag that ends here goes: 2 the home screen, 1 the overview, 0
+- * nowhere. A flick needs to have gone half the overview's way. */
+-static int
+-edge_end_target(double travel, bool flick)
+-{
+-	if (travel >= edge.height * (flick ? EDGE_FAR_FAST : EDGE_FAR)) {
+-		return 2;
+-	}
+-	return !flick || travel >= edge.height * EDGE_OPEN / 2 ? 1 : 0;
+-}
+-
+-/* Whether a finger lifting at @time_msec flicked. */
++/* Whether a finger lifting at @time_msec flicked upward. */
+ static bool
+ edge_flicked(uint32_t time_msec)
+ {
+@@ -129,6 +122,35 @@ edge_flicked(uint32_t time_msec)
+ 	return overview_velocity_get(&edge.speed) > EDGE_FLICK;
+ }
+ 
++/* Whether the user paused/held their finger to open the App Switcher:
++ * rested motionless for >= EDGE_HOLD_REST_MS before lifting, OR held in place
++ * (|velocity| < EDGE_HOLD_SPEED) after >= EDGE_HOLD_DURATION_MS total swipe. */
++static bool
++edge_held(uint32_t time_msec)
++{
++	uint32_t rest_ms = (uint32_t)(time_msec - overview_velocity_last_time(&edge.speed));
++	if (rest_ms >= EDGE_HOLD_REST_MS) {
++		return true;
++	}
++	uint32_t dur_ms = (uint32_t)(time_msec - edge.start_time);
++	if (dur_ms >= EDGE_HOLD_DURATION_MS && fabs(overview_velocity_get(&edge.speed)) < EDGE_HOLD_SPEED) {
++		return true;
++	}
++	return false;
++}
++
++/* Where a claimed bottom-edge swipe goes on release: 2 the home screen,
++ * 1 the overview (app switcher). Short swipes where the finger lifts without
++ * holding go Home; swipe-up-and-hold opens the App Switcher. Never cancels. */
++static int
++edge_end_target(double travel, bool flick, bool held)
++{
++	if (travel >= edge.height * (flick ? EDGE_FAR_FAST : EDGE_FAR)) {
++		return 2;
++	}
++	return held ? 1 : 2;
++}
++
+ static double
+ edge_overview_travel(double travel)
+ {
+@@ -150,18 +172,19 @@ edge_stop(bool released, uint32_t time_msec)
+ 		return;
+ 	}
+ 	edge.active = false;
+-	bool flick = released && edge_flicked(time_msec);
+-	int target = released ? edge_end_target(edge.travel, flick) : 0;
++	if (!released) {
++		overview_gesture_end_closed();
++		return;
++	}
++	bool flick = edge_flicked(time_msec);
++	bool held = !flick && edge_held(time_msec);
++	int target = edge_end_target(edge.travel, flick, held);
+ 	if (target == 2) {
+-		/* Far enough: on to the home screen, a flick as much as a drag. */
++		/* Short swipe release or dragged far enough: go Home. */
+ 		overview_gesture_home();
+-	} else if (flick && target == 1) {
+-		/* A flick that ended where the overview is: it opens. */
+-		overview_gesture_open();
+-	} else if (released && !flick) {
+-		overview_gesture_end();
+ 	} else {
+-		overview_gesture_end_closed();
++		/* Swiped up and held/paused: open App Switcher. */
++		overview_gesture_open();
+ 	}
+ }
+ 
+@@ -480,6 +503,7 @@ handle_bottom_swipe_motion(struct seat *seat, struct touch_point *point,
+ 				&& overview_gesture_begin(output, /*towards_overview*/ true)) {
+ 			edge.active = true;
+ 			edge.touch_id = point->touch_id;
++			edge.start_time = point->swipe.time;
+ 			edge.start_y = point->swipe.y;
+ 			edge.height = box.height;
+ 			edge.past = false;
