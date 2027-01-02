@@ -136,6 +136,9 @@ depends_aarch64=(
   omacalc
   omarchy-speedtest
   mise-bin
+  # Restart back to Linux on the A8/A8X tablets: orchard-warm-load.service
+  # loads the kernel with kexec at shutdown (OrchardLinux/linux#617).
+  kexec-tools
 )
 # Upstream Omarchy publishes nothing for ARMv7: both are [orchard]'s.
 depends_armv7h=(omacalc omarchy-speedtest)
