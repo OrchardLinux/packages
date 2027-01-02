@@ -102,6 +102,15 @@ to `main` publishes every changed version at once, so when merging, rename
   now and leaves its optional fast-NEON-MRC hint off; NEON assembly still
   runs. Replaces Arch Linux ARM's x264 on armv7h.
 
+### pkeys 0.3.1-1 (new)
+
+- An on-screen keyboard for phones laid out as on an iPhone, with emoji, themes
+  and a dictation key. It offers words and reads swipes in English and Russian,
+  offline. It starts with English; Russian, French and German are turned on in
+  its settings. `pacman -S pkeys`, then
+  `pkeys enable` puts it in the place of the stock keyboard and `pkeys disable`
+  brings that one back. Nothing changes for those who don't install it.
+
 ### labwc 1:0.20.2-34
 
 - Re-apply layout geometry for mapped non-floating views on session unlock and

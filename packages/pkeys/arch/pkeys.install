@@ -1,0 +1,3 @@
+post_install() {
+  echo 'pkeys: run `pkeys enable` as your user to make it the keyboard of the desktop, `pkeys disable` to go back.'
+}
