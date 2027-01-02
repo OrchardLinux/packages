@@ -12,6 +12,15 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### fix-cortex-a53-843419 2-1
+
+- Keep an executable or library's `PT_NOTE` program header (its runtime build
+  ID) when repairing Cortex-A53 erratum 843419 by placing moved instructions
+  into unused zero alignment padding at the tail of the executable segment
+  before falling back to appending a new segment over `PT_NOTE`. Prevents
+  Zink (`libgallium`) from crashing in `build_id_length(NULL)` when Mesa's
+  `libgallium` still contains an erratum site.
+
 ### labwc 1:0.20.2-35
 
 - Apps matched by a maximize-on-first-map window rule receive their maximized

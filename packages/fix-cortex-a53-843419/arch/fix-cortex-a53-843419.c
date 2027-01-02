@@ -15,10 +15,13 @@
  *
  *  - ADRP becomes ADR when the page is within 1 MiB: the same address, from an
  *    instruction the erratum does not concern;
- *  - otherwise the last load or store moves out of the sequence, behind the
- *    program, and a branch there and back takes its place. The moved ones are
- *    appended to the file as a segment of their own, whose program header was
- *    that of the notes (the build ID), which nothing needs to run.
+ *  - otherwise the last load or store moves out of the sequence, and a branch
+ *    there and back takes its place. When the executable segment has unused
+ *    zero padding after it before the next segment or section, the moved
+ *    instructions go into that padding and the segment grows to cover them,
+ *    keeping the program headers (including the build ID note) untouched.
+ *    Only when no padding is available are they appended behind the file as a
+ *    segment of their own, reusing the notes' program header.
  *
  * Where neither can be done (the end of a very large library is out of a
  * branch's reach, or there are no notes), ADRP and the load or store after it
@@ -55,6 +58,11 @@ struct moved {
 	uint32_t *insns;
 	size_t count, room;
 	uint64_t offset, address;
+};
+
+/* Unused zero padding at the tail of an executable segment, before the next segment or section. */
+struct slack {
+	uint64_t offset, address, used, room;
 };
 
 static bool is_adrp(uint32_t insn)
@@ -165,6 +173,93 @@ static bool move_away(struct moved *moved, uint32_t *insn, uint64_t address)
 	moved->insns[moved->count++] = *insn;
 	moved->insns[moved->count++] = branch(to + 4, address + 4);
 	*insn = branch(address, to);
+	return true;
+}
+
+static struct slack find_slack(const uint8_t *file, uint64_t size, const Elf64_Ehdr *elf,
+			       const Elf64_Phdr *segments, int index)
+{
+	const Elf64_Phdr *code = &segments[index];
+	struct slack slack = { 0 };
+	uint64_t tail, max_off = size, max_va = UINT64_MAX, avail;
+
+	if (code->p_memsz != code->p_filesz)
+		return slack;
+	tail = code->p_offset + code->p_filesz;
+	slack.offset = (tail + 3) & ~3ull;
+	if (slack.offset > size)
+		return (struct slack){ 0 };
+	slack.address = code->p_vaddr + (slack.offset - code->p_offset);
+
+	for (int i = 0; i < elf->e_phnum; i++) {
+		const Elf64_Phdr *seg = &segments[i];
+
+		if (i == index)
+			continue;
+		if (seg->p_filesz) {
+			if (seg->p_offset >= tail && seg->p_offset < max_off)
+				max_off = seg->p_offset;
+			else if (seg->p_offset < tail && seg->p_filesz > slack.offset - seg->p_offset)
+				return (struct slack){ 0 };
+		}
+		if (seg->p_type == PT_LOAD && seg->p_vaddr > code->p_vaddr) {
+			/* Stay out of any page the next load segment can map, up to ALIGN. */
+			uint64_t next_page = seg->p_vaddr & ~(ALIGN - 1);
+
+			if (next_page < max_va)
+				max_va = next_page;
+		}
+	}
+	if (elf->e_shoff && elf->e_shnum && elf->e_shentsize == sizeof(Elf64_Shdr) &&
+	    elf->e_shoff <= size &&
+	    (uint64_t)elf->e_shnum * sizeof(Elf64_Shdr) <= size - elf->e_shoff &&
+	    !(elf->e_shoff & 7)) {
+		const Elf64_Shdr *sections = (const void *)(file + elf->e_shoff);
+
+		if (elf->e_shoff >= tail && elf->e_shoff < max_off)
+			max_off = elf->e_shoff;
+		for (int i = 0; i < elf->e_shnum; i++) {
+			const Elf64_Shdr *sec = &sections[i];
+
+			if (sec->sh_type == SHT_NOBITS || !sec->sh_size)
+				continue;
+			if (sec->sh_offset >= tail && sec->sh_offset < max_off)
+				max_off = sec->sh_offset;
+			else if (sec->sh_offset < tail && sec->sh_size > slack.offset - sec->sh_offset)
+				return (struct slack){ 0 };
+		}
+	}
+	avail = max_off > slack.offset ? max_off - slack.offset : 0;
+	if (max_va != UINT64_MAX) {
+		uint64_t va_avail = max_va > slack.address ? max_va - slack.address : 0;
+
+		if (va_avail < avail)
+			avail = va_avail;
+	}
+	avail &= ~7ull;
+	while (slack.room + 8 <= avail) {
+		const uint8_t *p = file + slack.offset + slack.room;
+
+		if (p[0] | p[1] | p[2] | p[3] | p[4] | p[5] | p[6] | p[7])
+			break;
+		slack.room += 8;
+	}
+	return slack;
+}
+
+static bool move_to_slack(uint8_t *file, struct slack *slack, uint32_t *insn, uint64_t address)
+{
+	uint64_t to = slack->address + slack->used;
+	int64_t dist = (int64_t)(to - address);
+	uint32_t pair[2];
+
+	if (slack->used + 8 > slack->room || dist <= -(128ll << 20) || dist >= (128ll << 20))
+		return false;
+	pair[0] = *insn;
+	pair[1] = branch(to + 4, address + 4);
+	memcpy(file + slack->offset + slack->used, pair, sizeof(pair));
+	*insn = branch(address, to);
+	slack->used += 8;
 	return true;
 }
 
@@ -285,12 +380,14 @@ static long repair(uint8_t *file, uint64_t size, struct moved *moved, long *left
 	for (int i = 0; i < elf->e_phnum; i++) {
 		Elf64_Phdr *code = &segments[i];
 		uint64_t start = code->p_vaddr, end = start + code->p_filesz;
+		struct slack slack;
 		uint64_t places[256];
 		long count = 0;
 
 		if (code->p_type != PT_LOAD || !(code->p_flags & PF_X) || code->p_offset > size ||
 		    code->p_filesz > size - code->p_offset || (code->p_offset ^ start) & 3)
 			continue;
+		slack = find_slack(file, size, elf, segments, i);
 		for (uint64_t page = start & ~4095ull; page < end; page += 4096)
 			for (uint64_t at = page + 0xff8; at < page + 4096; at += 4) {
 				uint32_t *insn = (uint32_t *)(file + code->p_offset + (at - start));
@@ -303,6 +400,7 @@ static long repair(uint8_t *file, uint64_t size, struct moved *moved, long *left
 					continue;
 				found++;
 				if (!use_adr(insn, at) &&
+				    !move_to_slack(file, &slack, insn + last, at + 4 * last) &&
 				    !(notes && move_away(moved, insn + last, at + 4 * last))) {
 					if (count < 256)
 						places[count++] = at;
@@ -312,6 +410,12 @@ static long repair(uint8_t *file, uint64_t size, struct moved *moved, long *left
 			}
 		if (count)
 			*left += swap(file, code, places, count);
+		if (slack.used) {
+			uint64_t grown = slack.offset + slack.used - code->p_offset;
+
+			code->p_filesz = grown;
+			code->p_memsz = grown;
+		}
 	}
 	if (moved->count)
 		add_segment(elf, segments, moved);
