@@ -1,0 +1,53 @@
+# Arara, a GPU-accelerated terminal emulator; the command is `ara`. The recipe
+# is its own packaging/arch/PKGBUILD, building the pinned commit's archive with
+# the dated nightly that commit's rust-toolchain.toml names, which rustup puts
+# inside the build directory. tools/pkgrepo bump writes _commit, pkgver, pkgrel
+# and the archive's checksum when Arara tags a release (see ../source.json).
+
+pkgname=arara
+_commit=9bbc2d815b4d428b333d4017d80e11692c0676bd
+pkgver=26.12.10
+pkgrel=1
+pkgdesc='Fast, hardware-accelerated terminal emulator'
+arch=('aarch64' 'armv7h')
+url='https://github.com/apexsur/arara'
+license=('AGPL-3.0-or-later')
+# winit loads the display libraries at run time; xkbcommon serves both.
+depends=('glibc' 'libgcc' 'libxkbcommon')
+makedepends=('ncurses' 'rustup')
+optdepends=('wayland: Wayland support'
+            'vulkan-icd-loader: drawing on the graphics chip'
+            'libx11: X11 support'
+            'libxkbcommon-x11: X11 keyboard support'
+            'libxcursor: X11 cursors'
+            'libxi: X11 input'
+            'libxrandr: X11 scaling')
+# GCC LTO objects from mimalloc's C code break rust-lld; Cargo's LTO still applies.
+options=('!lto')
+source=("arara-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('b37313400fe52738a03eb35386e50faf90e5f75b54adba4ee8cb5336ba18c0a4')
+
+prepare() {
+  cd "arara-${_commit}"
+  export RUSTUP_HOME="${srcdir}/rustup" CARGO_HOME="${srcdir}/cargo"
+  rustup toolchain install --profile minimal
+  cargo fetch --locked
+}
+
+build() {
+  cd "arara-${_commit}"
+  export RUSTUP_HOME="${srcdir}/rustup" CARGO_HOME="${srcdir}/cargo"
+  sh scripts/build.sh --release --frozen
+}
+
+check() {
+  # No display needed.
+  "${srcdir}/arara-${_commit}/target/release/ara" --version | grep -qx "arara ${pkgver}"
+}
+
+package() {
+  cd "arara-${_commit}"
+  DESTDIR="${pkgdir}" PREFIX=/usr ARARA_BIN=target/release/ara sh scripts/install.sh --no-build
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/arara/LICENSE"
+  install -Dm644 THIRD_PARTY_NOTICES "${pkgdir}/usr/share/doc/arara/THIRD_PARTY_NOTICES"
+}

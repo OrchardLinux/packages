@@ -1,0 +1,57 @@
+# pShell, a shell for Linux phones and tablets that is its own Wayland server,
+# beside the desktop's own: installing it adds a session and switches nothing.
+# The recipe is its own packaging/arch/PKGBUILD, building the pinned commit's
+# archive. tools/pkgrepo bump writes _commit, pkgver, pkgrel and the archive's
+# checksum when pShell tags a release (see ../source.json).
+
+pkgname=pshell
+_commit=9966b7d46e29e48ae7473a846aa6e909fe1f1d01
+pkgver=26.12.8
+pkgrel=1
+pkgdesc='Android-style shell for Linux phones and tablets'
+arch=('aarch64' 'armv7h')
+url='https://github.com/apexsur/pShell'
+license=('AGPL-3.0-or-later' 'GPL-3.0-only' 'Apache-2.0' 'CC0-1.0' 'MIT' 'BSD-2-Clause' 'BSD-3-Clause' 'Zlib' 'Unicode-3.0' 'MPL-2.0' 'HPND-sell-variant')
+# It draws with Inter, Noto Sans or DejaVu Sans only, and pacman's own choice for
+# ttf-font is none of them.
+depends=('arara' 'dbus' 'glibc' 'hicolor-icon-theme' 'libgcc' 'ttf-dejavu')
+makedepends=('cargo' 'git')
+optdepends=('mesa: drawing on the graphics chip'
+            'networkmanager: Wi-Fi'
+            'modemmanager: calls, messages and mobile data'
+            'greetd: several users and a login screen'
+            'fprintd: fingerprint unlock'
+            'qt6ct: theme Qt Widgets apps'
+            'xdg-desktop-portal-gtk: choosing files in Flatpak and other apps'
+            'inter-font: the font the shell prefers'
+            'noto-fonts-emoji: emoji, in colour'
+            'libpulse: a volume for each app'
+            'mpv: watching videos'
+            'pipewire-pulse: sound in Android apps'
+            'gst-plugin-pipewire: cameras of phones, with gstreamer, gst-plugins-base and pipewire-libcamera'
+            'waydroid: Android apps')
+# Its name until 26.12.6.
+provides=("pshellmaterial=${pkgver}")
+conflicts=('pshellmaterial')
+replaces=('pshellmaterial')
+backup=('etc/pam.d/pshell')
+# As its own recipe: makepkg's LTO flags stay off C code; Cargo's LTO applies.
+options=('!lto')
+source=("pshell-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
+sha256sums=('f8997c30c5b3c0f7882776b2eba3024b1403821211fd4a8411d70e0000defc88')
+
+prepare() {
+  cd "pShell-${_commit}"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "pShell-${_commit}"
+  CARGO_TARGET_DIR=target cargo build --release --frozen
+}
+
+package() {
+  cd "pShell-${_commit}"
+  BIN=target/release/pshell DESTDIR="${pkgdir}" PREFIX=/usr PAM=system-auth \
+    LICENCES=share/licenses/pshell packaging/install.sh
+}

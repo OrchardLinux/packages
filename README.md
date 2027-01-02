@@ -37,6 +37,8 @@ packages are built for all four, and the cellular packages for Arch and Fedora.
 | `omacam` | yes | yes | Camera, the camera app (live picture of the device's cameras, photos to Pictures), from [OrchardLinux/camera](https://github.com/OrchardLinux/camera), which keeps the recipe and builds it from each commit. Follows its releases. |
 | `omaweb` | yes | yes | Omaweb, the very light browser for the boards Firefox is too heavy for, from [OrchardLinux/omaweb](https://github.com/OrchardLinux/omaweb), which keeps the recipe and builds it from each commit. Follows its releases. |
 | `folio-touch` | yes | yes | Files: Folio with touch mode, from the `touch-mode` branch of [OrchardLinux/folio](https://github.com/OrchardLinux/folio), pinned to a commit until the fork tags a release newer than 0.4.0 (`v0.4.1`; its tag `a0.2.0-1` is no version tag). Provides `folio` and conflicts with upstream Omarchy's. |
+| `arara` | yes | yes | Arara, a GPU-accelerated terminal emulator (the command is `ara`), from [apexsur/arara](https://github.com/apexsur/arara). Follows its releases. |
+| `pshell` | yes | yes | pShell, a shell for phones and tablets that is its own Wayland server, from [apexsur/pShell](https://github.com/apexsur/pShell). Adds a session and switches nothing; depends on `arara`. Follows its releases. |
 | `omafox` | yes | yes | Firefox follows the Omarchy theme. |
 | `omacalc` | - | yes | Omarchy's calculator, which upstream Omarchy publishes for 64-bit only. |
 | `qtengine` | - | yes | The Qt platform theme Omarchy paints Qt apps in the theme's colors with, from Omarchy's recipe; upstream Omarchy publishes it for 64-bit only. |

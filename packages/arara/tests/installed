@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The installed package, without a screen: it runs, and the desktop entry and
+# the terminfo entry it gives shells are there.
+set -euo pipefail
+[[ $(ara --version) == "arara "* ]]
+test -f /usr/share/applications/arara.desktop
+infocmp -x xterm-arara >/dev/null

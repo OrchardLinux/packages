@@ -1,0 +1,9 @@
+{
+  "repository": "apexsur/arara",
+  "tag": "v26.12.10",
+  "version": "26.12.10",
+  "commit": "9bbc2d815b4d428b333d4017d80e11692c0676bd",
+  "url": "https://github.com/apexsur/arara/archive/9bbc2d815b4d428b333d4017d80e11692c0676bd.tar.gz",
+  "sha256": "b37313400fe52738a03eb35386e50faf90e5f75b54adba4ee8cb5336ba18c0a4",
+  "track": "releases"
+}
