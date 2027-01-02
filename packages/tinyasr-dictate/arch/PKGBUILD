@@ -1,0 +1,67 @@
+# tinyasr-dictate, offline dictation, with its models. Installing it changes
+# nothing until its user runs `omarchy-dictation-use tinyasr`; there is no
+# service. tools/pkgrepo bump writes _commit, pkgver, pkgrel and the archive's
+# checksum when tinyasr-dictate tags a release (see ../source.json). The models
+# belong to the tinyasr in the source's vendor/: _models is its commit.
+
+pkgname=tinyasr-dictate
+_commit=0e21f2bd87cafdf840cbfd4aabbe1b2bd773cf08
+_models=8bdecc4d2bdd3eb53f3c7961372f8b102ea86dd0
+pkgver=0.2.0
+pkgrel=1
+pkgdesc='Offline dictation: types what you say into the focused field, sentence by sentence (English and Russian; more languages can be added)'
+arch=('aarch64' 'armv7h')
+url='https://github.com/andrew-terekhov/tinyasr-dictate'
+license=('GPL-3.0-or-later')
+install=tinyasr-dictate.install
+depends=('glibc' 'libgcc' 'pipewire-audio' 'libnotify' 'curl' 'gzip')
+makedepends=('cargo')
+optdepends=('omarchy-a: types the text (omarchy-wtype) and runs it as the dictation engine')
+_model_url="https://raw.githubusercontent.com/dkaraush/tinyasr/${_models}/models"
+source=("tinyasr-dictate-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz"
+        "tinyasr-${_models}-en-ru-uk.tzf.gz::${_model_url}/en-ru-uk.tzf.gz"
+        "tinyasr-${_models}-silero_vad.onnx.gz::${_model_url}/silero_vad.onnx.gz"
+        "tinyasr-${_models}-tinylid.bin.gz::${_model_url}/tinylid.bin.gz"
+        "tinyasr-${_models}-tinypar.tpar.gz::${_model_url}/tinypar.tpar.gz")
+noextract=("${source[@]:1}")
+noextract=("${noextract[@]%%::*}")
+sha256sums=('e3542372c0df31c3637ce2f25b495d828fb6a04a837178947674983511897783'
+            '5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53'
+            '4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13'
+            '3c5a84e8ef21c8245f07a9fe1f3ea2c0bf1366b2a2db7ecc26668d491ecf8e79'
+            'e8b35212b43fd673de7fd86ced813fe44a2b126132a52b1c394d227e04917f4c')
+
+prepare() {
+  cd "tinyasr-dictate-${_commit}"
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+}
+
+build() {
+  cd "tinyasr-dictate-${_commit}"
+  # tinyasr's 32-bit kernels are written in NEON, which every Apple armv7 chip has and Rust's target leaves out
+  if [[ $CARCH == armv7h ]]; then export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+neon"; fi
+  cargo build --release --frozen
+}
+
+check() {
+  # tests/control.rs recognizes speech over and over: too slow where the build is emulated. The source's CI runs it.
+  cd "tinyasr-dictate-${_commit}"
+  if [[ $CARCH == armv7h ]]; then export RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+neon"; fi
+  cargo test --release --frozen --bins
+}
+
+package() {
+  local m
+  for m in en-ru-uk.tzf silero_vad.onnx tinylid.bin tinypar.tpar; do
+    install -Dm644 /dev/null "${pkgdir}/usr/share/tinyasr-dictate/models/${m}"
+    gzip -dc "tinyasr-${_models}-${m}.gz" > "${pkgdir}/usr/share/tinyasr-dictate/models/${m}"
+  done
+  cd "tinyasr-dictate-${_commit}"
+  install -Dm755 target/release/tinyasr-dictate "${pkgdir}/usr/bin/tinyasr-dictate"
+  install -d "${pkgdir}/usr/share/applications"
+  sed 's|"@PROGRAM@"|/usr/bin/tinyasr-dictate|' data/omarchy-dictation-tinyasr > "${pkgdir}/usr/bin/omarchy-dictation-tinyasr"
+  chmod 755 "${pkgdir}/usr/bin/omarchy-dictation-tinyasr"
+  sed 's|"@PROGRAM@"|/usr/bin/tinyasr-dictate|' data/tinyasr-dictate.desktop > "${pkgdir}/usr/share/applications/tinyasr-dictate.desktop"
+  install -Dm644 data/config.toml README.md -t "${pkgdir}/usr/share/doc/tinyasr-dictate"
+  install -Dm644 LICENSE vendor/tinyasr/LICENSE-EXCEPTION.md -t "${pkgdir}/usr/share/licenses/tinyasr-dictate"
+}

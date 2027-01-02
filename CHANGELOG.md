@@ -93,6 +93,15 @@ to `main` publishes every changed version at once, so when merging, rename
   `BLTs-Ice/cellular`. The service keeps its settings across channel changes.
   Devices on the stable channel keep the pinned provider.
 
+### tinyasr-dictate 0.2.0-1 (new)
+
+- Dictation that works offline: it types what you say into the focused field,
+  sentence by sentence while you talk, in English or Russian;
+  `tinyasr-dictate languages add` downloads other languages.
+  `pacman -S tinyasr-dictate`, then `omarchy-dictation-use tinyasr` makes it
+  the engine of `omarchy-dictation`; the icon *Dictation* works without that.
+  Nothing changes for those who don't install it.
+
 ### x264 3:0.165.r3222.b35605a-3
 
 - H.264 video recording works on ARMv7 tablets (for example the camera app

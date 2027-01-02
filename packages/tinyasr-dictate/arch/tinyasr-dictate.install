@@ -1,0 +1,3 @@
+post_install() {
+  echo 'tinyasr-dictate: run `omarchy-dictation-use tinyasr` as your user to make it the dictation engine of Omarchy.'
+}
