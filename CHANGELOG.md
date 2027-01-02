@@ -12,6 +12,15 @@ to `main` publishes every changed version at once, so when merging, rename
 
 ## Unreleased
 
+### labwc 1:0.20.2-36
+
+- Each workspace can now switch between tiling, scrolling, and windowed layout
+  modes through `CycleOmarchyLayout`, `SetOmarchyLayout`, `ScrollWorkspaceLeft`,
+  `ScrollWorkspaceRight`, or the runtime Unix control socket
+  `$XDG_RUNTIME_DIR/omarchy-labwc-ctl.sock`. Tiling adapts to portrait and
+  landscape orientations, drag-drop swaps tile order, and scrolling mode
+  supports two-finger horizontal touch swipes.
+
 ### labwc 1:0.20.2-35
 
 - Apps matched by a maximize-on-first-map window rule receive their maximized
